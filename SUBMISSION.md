@@ -11,7 +11,7 @@ Asynchronous job scheduling is managed by a custom FIFO execution queue which li
 
 ## Provider Design
 1. **Mock Provider**: A deterministic, comment-aware rules engine parsing hunk headers to reconstruct target files. It evaluates the exact regex patterns (using lookarounds to prevent false positives on strict comparisons) and runs comment-stripping to reliably detect multi-line empty catch blocks and ignore triggers in comments.
-2. **LLM Provider**: Uses raw HTTP fetches to interact with the Google Gemini API (model `gemini-3.5-flash`), enforcing structured JSON output schema matching the `Finding` type. It fails gracefully with clear error statuses if credentials are missing or the API is unreachable.
+2. **LLM Provider**: Uses raw HTTP fetches against any OpenAI-compatible chat completions API (Groq with `openai/gpt-oss-20b` by default, configurable with `LLM_BASE_URL` and `LLM_MODEL`) in JSON mode. Every finding is validated against the added lines of the diff, so invented locations are dropped. It fails gracefully with clear error statuses if credentials are missing or the API is unreachable.
 
 ## Verification of Cross-Cutting Behaviors
 We verified all major requirements using an automated integration test suite in `src/test/integration.ts`:

@@ -2,17 +2,19 @@ import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { runLlmRules } from './../llm-provider.js';
 
-// Gemini is stubbed through global fetch, so these tests need no API key and no network.
+// The chat completions API is stubbed through global fetch, so these tests need no API key and no network.
 const DIFF = 'diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -0,0 +1,3 @@\n+const a = 1;\n+eval(a);\n+const q = "SELECT * FROM t WHERE id=" + id;\n';
 
 const finding = (over: object = {}) => ({
   ruleId: 'LLM-SEC-001', path: 'src/a.ts', line: 2, severity: 'critical', category: 'security', title: 't', evidence: '+eval(a);', ...over,
 });
-const ok = (findings: object[]) =>
-  new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(findings) }] } }] }), { status: 200 });
+const reply = (content: unknown) =>
+  new Response(JSON.stringify({ choices: [{ message: { content: typeof content === 'string' ? content : JSON.stringify(content) } }] }), { status: 200 });
+const ok = (findings: object[]) => reply({ findings });
 
+const ENV = ['LLM_API_KEY', 'LLM_BASE_URL', 'LLM_MODEL'] as const;
+const saved: Record<string, string | undefined> = {};
 const realFetch = globalThis.fetch;
-const realKey = process.env.GEMINI_API_KEY;
 let calls: { url: string; init: RequestInit }[] = [];
 
 // Each queued responder answers one call; the last one repeats.
@@ -25,41 +27,61 @@ function stubFetch(...responders: (() => Promise<Response>)[]) {
 }
 
 beforeEach(() => {
-  process.env.GEMINI_API_KEY = 'fake-test-key';
+  for (const k of ENV) saved[k] = process.env[k];
+  process.env.LLM_API_KEY = 'fake-test-key';
+  delete process.env.LLM_BASE_URL;
+  delete process.env.LLM_MODEL;
 });
 afterEach(() => {
   globalThis.fetch = realFetch;
-  if (realKey === undefined) delete process.env.GEMINI_API_KEY;
-  else process.env.GEMINI_API_KEY = realKey;
+  for (const k of ENV) {
+    if (saved[k] === undefined) delete process.env[k];
+    else process.env[k] = saved[k];
+  }
 });
 
 test('fails clearly when no API key is configured', async () => {
-  delete process.env.GEMINI_API_KEY;
+  delete process.env.LLM_API_KEY;
   stubFetch(async () => ok([]));
-  await assert.rejects(runLlmRules(DIFF), /GEMINI_API_KEY/);
+  await assert.rejects(runLlmRules(DIFF), /LLM_API_KEY/);
   assert.equal(calls.length, 0);
 });
 
-test('sends the key in a header, never in the URL, with a timeout signal', async () => {
+test('calls the default endpoint with a bearer key, JSON mode and a timeout signal', async () => {
   stubFetch(async () => ok([finding()]));
   await runLlmRules(DIFF);
   const headers = calls[0].init.headers as Record<string, string>;
-  assert.equal(headers['x-goog-api-key'], 'fake-test-key');
+  const body = JSON.parse(String(calls[0].init.body));
+  assert.equal(calls[0].url, 'https://api.groq.com/openai/v1/chat/completions');
+  assert.equal(headers.Authorization, 'Bearer fake-test-key');
   assert.ok(!calls[0].url.includes('fake-test-key'));
+  assert.equal(body.model, 'openai/gpt-oss-20b');
+  assert.deepEqual(body.response_format, { type: 'json_object' });
   assert.ok(calls[0].init.signal instanceof AbortSignal);
 });
 
-test('puts instructions in systemInstruction and wraps the diff in matching boundary markers', async () => {
+test('honors LLM_BASE_URL and LLM_MODEL', async () => {
+  process.env.LLM_BASE_URL = 'https://api.example.com/v1/';
+  process.env.LLM_MODEL = 'some-model';
   stubFetch(async () => ok([]));
   await runLlmRules(DIFF);
-  const body = JSON.parse(String(calls[0].init.body));
-  assert.match(body.systemInstruction.parts[0].text, /untrusted/);
-  const user: string = body.contents[0].parts[0].text;
-  assert.match(user, /^<<<(DIFF-[0-9a-f-]+)>>>\n[\s\S]*\n<<<END-\1>>>$/);
-  assert.ok(user.includes('eval(a);'));
+  assert.equal(calls[0].url, 'https://api.example.com/v1/chat/completions');
+  assert.equal(JSON.parse(String(calls[0].init.body)).model, 'some-model');
+});
+
+test('puts instructions in the system message and wraps the diff in matching boundary markers', async () => {
+  stubFetch(async () => ok([]));
+  await runLlmRules(DIFF);
+  const { messages } = JSON.parse(String(calls[0].init.body));
+  assert.equal(messages[0].role, 'system');
+  assert.match(messages[0].content, /untrusted/);
+  assert.match(messages[0].content, /JSON/);
+  assert.equal(messages[1].role, 'user');
+  assert.match(messages[1].content, /^<<<(DIFF-[0-9a-f-]+)>>>\n[\s\S]*\n<<<END-\1>>>$/);
+  assert.ok(messages[1].content.includes('eval(a);'));
   // The model is told the exact markers, so the diff cannot close its own fence.
-  const marker = user.match(/^<<<(DIFF-[0-9a-f-]+)>>>/)![1];
-  assert.ok(body.systemInstruction.parts[0].text.includes(marker));
+  const marker = messages[1].content.match(/^<<<(DIFF-[0-9a-f-]+)>>>/)![1];
+  assert.ok(messages[0].content.includes(marker));
 });
 
 test('keeps correct findings, fixes wrong line numbers and drops hallucinated ones', async () => {
@@ -73,6 +95,11 @@ test('keeps correct findings, fixes wrong line numbers and drops hallucinated on
   const out = await runLlmRules(DIFF);
   assert.deepEqual(out.map((f) => `${f.ruleId}@${f.line}`), ['LLM-SEC-001@2', 'LLM-SQL-001@3']);
   assert.equal(out[1].id, 'LLM-SQL-001:src/a.ts:3');
+});
+
+test('also accepts a bare array of findings', async () => {
+  stubFetch(async () => reply([finding()]));
+  assert.equal((await runLlmRules(DIFF)).length, 1);
 });
 
 test('caps the result at maxFindings', async () => {
@@ -98,9 +125,16 @@ test('retries once after a timeout abort', async () => {
   assert.equal(calls.length, 2);
 });
 
+test('waits for Retry-After before retrying a 429', async () => {
+  stubFetch(async () => new Response('slow down', { status: 429, headers: { 'retry-after': '1' } }), async () => ok([finding()]));
+  const t0 = Date.now();
+  assert.equal((await runLlmRules(DIFF)).length, 1);
+  assert.ok(Date.now() - t0 >= 900, 'should have waited about a second');
+});
+
 test('gives up after two attempts on a persistent 429', async () => {
   stubFetch(async () => new Response('slow down', { status: 429 }));
-  await assert.rejects(runLlmRules(DIFF), /LLM service error: Gemini API returned HTTP 429/);
+  await assert.rejects(runLlmRules(DIFF), /LLM service error: LLM API returned HTTP 429/);
   assert.equal(calls.length, 2);
 });
 
@@ -110,9 +144,9 @@ test('does not retry a 4xx other than 429', async () => {
   assert.equal(calls.length, 1);
 });
 
-test('rejects an empty candidate and a non-array answer', async () => {
-  stubFetch(async () => new Response(JSON.stringify({ candidates: [] }), { status: 200 }));
+test('rejects an empty reply and a non-array answer', async () => {
+  stubFetch(async () => new Response(JSON.stringify({ choices: [] }), { status: 200 }));
   await assert.rejects(runLlmRules(DIFF), /empty or invalid/);
-  stubFetch(async () => new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: '{"a":1}' }] } }] }), { status: 200 }));
+  stubFetch(async () => reply('{"a":1}'));
   await assert.rejects(runLlmRules(DIFF), /valid array/);
 });

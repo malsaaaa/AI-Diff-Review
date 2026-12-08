@@ -1,6 +1,6 @@
 # AI Diff Review Service
 
-An asynchronous REST API that reviews git diffs and returns structured code-quality and security findings. Reviews run either through a **deterministic rules engine** or through **Google Gemini**, and results can be streamed live. A built-in web dashboard lets you try it from the browser.
+An asynchronous REST API that reviews git diffs and returns structured code-quality and security findings. Reviews run either through a **deterministic rules engine** or through **an LLM** (any OpenAI-compatible API, Groq by default), and results can be streamed live. A built-in web dashboard lets you try it from the browser.
 
 ![Dashboard preview](public/dashboard-live.png)
 
@@ -13,7 +13,7 @@ The demo runs on a free Render instance, so the first request after a quiet peri
 
 - **Two review providers**
   - `mock`: a comment-aware rules engine that scans only the *added* lines of a diff (see [Built-in rules](#built-in-rules)).
-  - `llm`: Google Gemini (`gemini-3.5-flash`) with a JSON schema, so findings come back in the same structured shape as the rules engine.
+  - `llm`: any OpenAI-compatible chat completions API in JSON mode (Groq with `openai/gpt-oss-20b` by default). Findings come back in the same shape as the rules engine, and each one is checked against the diff so invented lines are dropped.
 - **Asynchronous jobs.** `POST` a diff, get a `jobId` back immediately (`202`), then poll or stream the result. A FIFO queue runs at most 4 jobs at a time.
 - **Live streaming (SSE).** Status changes and findings arrive as Server-Sent Events. Connecting to a finished job replays the same event sequence.
 - **Idempotency.** Send an `Idempotency-Key` header and a repeated request with the same body returns the same job. The same key with a different body returns `409`.
@@ -59,11 +59,15 @@ Create a `.env` file in the project root:
 ```env
 PORT=3000
 AUTH_BEARER_TOKEN=choose-a-long-random-string
-GEMINI_API_KEY=your-google-gemini-api-key
+LLM_API_KEY=your-llm-api-key
+# Optional. Defaults shown; point them at any OpenAI-compatible host.
+# LLM_BASE_URL=https://api.groq.com/openai/v1
+# LLM_MODEL=openai/gpt-oss-20b
 ```
 
 - `AUTH_BEARER_TOKEN` is the secret that clients must send. **Required.** The server refuses to start without it.
-- `GEMINI_API_KEY` is only needed for the `llm` provider. Without it, `llm` jobs fail with a clear error and the `mock` provider keeps working.
+- `LLM_API_KEY` is only needed for the `llm` provider. Without it, `llm` jobs fail with a clear error and the `mock` provider keeps working. A free key from [Groq](https://console.groq.com) works with the defaults.
+- Free LLM tiers cap tokens per minute, so a large diff can be rejected with `413` or `429` (the job then fails with that message). Check your provider's limits page, and send smaller diffs when using a free key.
 
 ```bash
 npm run dev      # development, restarts on changes
@@ -77,7 +81,7 @@ Open http://localhost:3000 for the dashboard.
 
 ```bash
 docker build -t ai-diff-review .
-docker run -p 3000:3000 -e AUTH_BEARER_TOKEN=choose-a-long-random-string -e GEMINI_API_KEY=your-key ai-diff-review
+docker run -p 3000:3000 -e AUTH_BEARER_TOKEN=choose-a-long-random-string -e LLM_API_KEY=your-key ai-diff-review
 ```
 
 The token is passed at runtime and is not stored in the image. Jobs are stored in `/app/data-store.json` inside the container and are lost when the container is replaced, unless you bind-mount that file.
@@ -196,7 +200,7 @@ Paste the full output, including the header lines, into the dashboard or send it
 - **Express 5** handles HTTP, with a small custom middleware layer for auth, rate limiting and error handling.
 - **Store** (`src/store.ts`) keeps jobs, findings, idempotency keys and the result cache in memory and writes them to `data-store.json` with debounced background writes.
 - **Queue** (`src/queue.ts`) is a custom FIFO scheduler capped at 4 running jobs. It splits large diffs into chunks and emits the SSE events.
-- **Providers** are `src/rules-engine.ts` (regex rules over parsed hunks) and `src/llm-provider.ts` (plain `fetch` calls to the Gemini API with a response schema).
+- **Providers** are `src/rules-engine.ts` (regex rules over parsed hunks) and `src/llm-provider.ts` (plain `fetch` calls to an OpenAI-compatible chat completions API).
 - **Diff parser** (`src/diff-parser.ts`) reconstructs file paths and line numbers from the hunk headers so each finding points at the right line.
 
 ### Design decisions
@@ -219,7 +223,7 @@ The integration suite starts from the HTTP layer and covers auth, rate limiting,
 npm test
 ```
 
-This builds the project, runs the unit tests for each rule and the LLM finding validator (`src/test/rules.test.ts`), the Gemini provider tests with a stubbed `fetch` so no API key is needed (`src/test/llm.test.ts`), then runs the integration suite against the compiled server (`src/test/integration.ts`). The same command runs in CI on every push and pull request (`.github/workflows/ci.yml`).
+This builds the project, runs the unit tests for each rule and the LLM finding validator (`src/test/rules.test.ts`), the LLM provider tests with a stubbed `fetch` so no API key is needed (`src/test/llm.test.ts`), then runs the integration suite against the compiled server (`src/test/integration.ts`). The same command runs in CI on every push and pull request (`.github/workflows/ci.yml`).
 
 ## Project structure
 
@@ -229,7 +233,7 @@ ai-diff-review/
 │   ├── index.ts           # Express app, routes, middleware
 │   ├── queue.ts           # Job queue and chunking
 │   ├── rules-engine.ts    # Deterministic "mock" provider
-│   ├── llm-provider.ts    # Gemini provider
+│   ├── llm-provider.ts    # LLM provider (OpenAI-compatible)
 │   ├── diff-parser.ts     # Unified diff parser
 │   ├── sarif.ts           # SARIF 2.1.0 output
 │   ├── store.ts           # In-memory store with JSON persistence
@@ -241,7 +245,7 @@ ai-diff-review/
 
 ## Built with
 
-Node.js, TypeScript, Express 5, Google Gemini API. The code was developed with the help of an AI coding assistant (Gemini 3.5 Flash via Antigravity).
+Node.js, TypeScript, Express 5, any OpenAI-compatible LLM API (Groq by default). The code was developed with the help of an AI coding assistant (Gemini 3.5 Flash via Antigravity).
 
 ## License
 

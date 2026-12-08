@@ -8,7 +8,7 @@ inputs:
     description: Bearer token for the service (AUTH_BEARER_TOKEN). Store it as a repository secret.
     required: true
   provider:
-    description: Review provider, "mock" (rules engine) or "llm" (Gemini).
+    description: Review provider, "mock" (rules engine) or "llm" (OpenAI-compatible API).
     default: mock
   fail-on:
     description: Fail the check when a finding is at or above this severity (none, low, medium, high, critical).
