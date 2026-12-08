@@ -219,7 +219,7 @@ The integration suite starts from the HTTP layer and covers auth, rate limiting,
 npm test
 ```
 
-This builds the project, runs the unit tests for each rule and the LLM finding validator (`src/test/rules.test.ts`), then runs the integration suite against the compiled server (`src/test/integration.ts`). The same command runs in CI on every push and pull request (`.github/workflows/ci.yml`).
+This builds the project, runs the unit tests for each rule and the LLM finding validator (`src/test/rules.test.ts`), the Gemini provider tests with a stubbed `fetch` so no API key is needed (`src/test/llm.test.ts`), then runs the integration suite against the compiled server (`src/test/integration.ts`). The same command runs in CI on every push and pull request (`.github/workflows/ci.yml`).
 
 ## Project structure
 
