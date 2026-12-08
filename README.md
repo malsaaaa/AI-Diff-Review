@@ -34,9 +34,15 @@ The demo runs on a free Render instance, so the first request after a quiet peri
 | `MOCK-006` | Deep clone via JSON | medium | performance |
 | `MOCK-007` | `console.log` left in | low | style |
 | `MOCK-008` | Unresolved marker (TODO and similar) | low | style |
+| `MOCK-009` | HTML injection sink (`innerHTML` / `document.write`) | high | security |
+| `MOCK-010` | `Math.random` used for a token, key, password or similar | medium | security |
+| `MOCK-011` | `exec` / `execSync` called with a non-literal command | high | security |
+| `MOCK-012` | TLS certificate verification disabled | high | security |
 | `MOCK-INJ` | Prompt-injection content | critical | security |
 
 Matches inside comments are ignored, and strict comparisons (`===`, `!==`) are not flagged as loose null checks. The severities above come from the rule definitions in `src/rules-engine.ts`.
+
+**Suppressing a finding.** Put `review-ignore` on the added line to silence every non-critical rule there, or list rule IDs to silence only those, for example `// review-ignore MOCK-007,MOCK-008`. Critical rules (`MOCK-001`, `MOCK-002`, `MOCK-INJ`) cannot be suppressed, because the author of a diff controls its comments. The `llm` provider has no ignore mechanism.
 
 ## Getting started
 
@@ -56,7 +62,7 @@ AUTH_BEARER_TOKEN=choose-a-long-random-string
 GEMINI_API_KEY=your-google-gemini-api-key
 ```
 
-- `AUTH_BEARER_TOKEN` is the secret that clients must send. **Always set your own value.** If it is missing, the server falls back to a built-in default token that is public in the source code.
+- `AUTH_BEARER_TOKEN` is the secret that clients must send. **Required.** The server refuses to start without it.
 - `GEMINI_API_KEY` is only needed for the `llm` provider. Without it, `llm` jobs fail with a clear error and the `mock` provider keeps working.
 
 ```bash
@@ -66,6 +72,15 @@ npm start        # run the compiled server
 ```
 
 Open http://localhost:3000 for the dashboard.
+
+### Docker
+
+```bash
+docker build -t ai-diff-review .
+docker run -p 3000:3000 -e AUTH_BEARER_TOKEN=choose-a-long-random-string -e GEMINI_API_KEY=your-key ai-diff-review
+```
+
+The token is passed at runtime and is not stored in the image. Jobs are stored in `/app/data-store.json` inside the container and are lost when the container is replaced, unless you bind-mount that file.
 
 ## Authentication
 
@@ -85,7 +100,7 @@ Authorization: Bearer <your AUTH_BEARER_TOKEN>
 | `GET` | `/health` | no | Service status, version and uptime |
 | `GET` | `/spec` | no | Machine-readable limits and providers |
 | `POST` | `/v1/reviews` | yes | Submit a unified diff for review (`202` with a `jobId`) |
-| `GET` | `/v1/reviews/:jobId` | yes | Job status, findings and usage |
+| `GET` | `/v1/reviews/:jobId` | yes | Job status, findings and usage. Add `?format=sarif` for a SARIF 2.1.0 log (finished jobs only, otherwise `409 job_not_done`) |
 | `GET` | `/v1/reviews/:jobId/stream` | yes | SSE stream of `status`, `finding` and `done` events |
 
 ### Submit a review
@@ -141,6 +156,30 @@ A job's `status` moves through `queued`, `running`, then `done` or `failed`. The
 | Concurrent jobs | 4 |
 | Submissions | 30 per minute per IP |
 
+## GitHub Action
+
+Review every pull request against your own deployed service. Store the service's token as a repository secret named `REVIEW_TOKEN`:
+
+```yaml
+name: AI Diff Review
+on: pull_request
+permissions:
+  contents: read
+  pull-requests: write
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: malsaaaa/ai-diff-review@main
+        with:
+          service-url: https://your-service.example.com
+          token: ${{ secrets.REVIEW_TOKEN }}
+          fail-on: high        # none | low | medium | high | critical
+          provider: mock       # or llm
+```
+
+Findings appear as annotations on the changed files and as one inline review per commit; re-running on the same commit does not post a second review. The check fails if any finding is at or above `fail-on`. Pull requests from forks get annotations only, because GitHub gives their token no write access. Diffs over 1 MiB are not reviewed, and the action prints a warning saying so.
+
 ## Generating a diff to review
 
 ```bash
@@ -177,8 +216,10 @@ Paste the full output, including the header lines, into the dashboard or send it
 The integration suite starts from the HTTP layer and covers auth, rate limiting, error handling, caching, idempotency, chunking and SSE streaming with replay:
 
 ```bash
-npx tsx src/test/integration.ts
+npm test
 ```
+
+This builds the project, runs the unit tests for each rule and the LLM finding validator (`src/test/rules.test.ts`), then runs the integration suite against the compiled server (`src/test/integration.ts`). The same command runs in CI on every push and pull request (`.github/workflows/ci.yml`).
 
 ## Project structure
 
@@ -190,6 +231,7 @@ ai-diff-review/
 │   ├── rules-engine.ts    # Deterministic "mock" provider
 │   ├── llm-provider.ts    # Gemini provider
 │   ├── diff-parser.ts     # Unified diff parser
+│   ├── sarif.ts           # SARIF 2.1.0 output
 │   ├── store.ts           # In-memory store with JSON persistence
 │   ├── types.ts           # Shared types
 │   └── test/integration.ts

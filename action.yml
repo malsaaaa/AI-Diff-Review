@@ -1,0 +1,29 @@
+name: AI Diff Review
+description: Review a pull request's diff with an ai-diff-review service and comment on the findings inline.
+inputs:
+  service-url:
+    description: Base URL of your ai-diff-review service.
+    required: true
+  token:
+    description: Bearer token for the service (AUTH_BEARER_TOKEN). Store it as a repository secret.
+    required: true
+  provider:
+    description: Review provider, "mock" (rules engine) or "llm" (Gemini).
+    default: mock
+  fail-on:
+    description: Fail the check when a finding is at or above this severity (none, low, medium, high, critical).
+    default: high
+  github-token:
+    description: Token used to read the PR diff and post the review. The workflow needs pull-requests write permission.
+    default: ${{ github.token }}
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: node "${{ github.action_path }}/action/review.mjs"
+      env:
+        INPUT_SERVICE_URL: ${{ inputs.service-url }}
+        INPUT_TOKEN: ${{ inputs.token }}
+        INPUT_PROVIDER: ${{ inputs.provider }}
+        INPUT_FAIL_ON: ${{ inputs.fail-on }}
+        GITHUB_TOKEN: ${{ inputs.github-token }}

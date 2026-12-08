@@ -69,8 +69,8 @@ class JobQueue {
           // Parse this chunk's diff
           const parsed = parseDiff(chunkText);
           chunkFindings = runMockRules(parsed, Infinity);
-          // Simulate slight async delay per chunk for realistic scheduling & streaming behavior
-          await new Promise((resolve) => setTimeout(resolve, 100));
+          // Yield so the POST handler can respond and other requests run between chunks.
+          await new Promise((resolve) => setImmediate(resolve));
         } else {
           // LLM Provider
           chunkFindings = await runLlmRules(chunkText, options.maxFindings);

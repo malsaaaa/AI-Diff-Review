@@ -118,7 +118,7 @@ const RULES: Rule[] = [
     severity: 'critical',
     category: 'security',
     title: 'eval usage',
-    trigger: (line) => stripComments(line.content).includes('eval('),
+    trigger: (line) => /\beval\s*\(/.test(stripComments(line.content)),
   },
   {
     ruleId: 'MOCK-002',
@@ -150,7 +150,7 @@ const RULES: Rule[] = [
     category: 'correctness',
     title: 'loose null comparison',
     trigger: (line) => {
-      const regex = /(?<!=)(==|!=)(?!=)\s*null/;
+      const regex = /(?<![=!])(==|!=)(?!=)\s*null/;
       return regex.test(stripComments(line.content));
     },
   },
@@ -178,6 +178,43 @@ const RULES: Rule[] = [
     },
   },
   {
+    ruleId: 'MOCK-009',
+    severity: 'high',
+    category: 'security',
+    title: 'HTML injection sink (innerHTML / document.write)',
+    trigger: (line) => /\.(?:inner|outer)HTML\s*\+?=(?!=)|\bdocument\.write(?:ln)?\s*\(/.test(stripComments(line.content)),
+  },
+  {
+    ruleId: 'MOCK-010',
+    severity: 'medium',
+    category: 'security',
+    title: 'Math.random used for a security value',
+    trigger: (line) => {
+      const code = stripComments(line.content);
+      return /Math\.random\s*\(/.test(code) && /token|secret|password|passwd|session|nonce|salt|\bkey\b/i.test(code);
+    },
+  },
+  {
+    ruleId: 'MOCK-011',
+    severity: 'high',
+    category: 'security',
+    title: 'shell command built from non-literal input',
+    trigger: (line) => {
+      const m = stripComments(line.content).match(/(?:(?<![.\w$])|child_process\.|\bcp\.)(?:exec|execSync)\s*\((.*)/);
+      if (!m) return false;
+      const arg = m[1];
+      return /^\s*[A-Za-z_$]/.test(arg) || /\$\{/.test(arg) || /['"`]\s*\+|\+\s*['"`A-Za-z_$]/.test(arg);
+    },
+  },
+  {
+    ruleId: 'MOCK-012',
+    severity: 'high',
+    category: 'security',
+    title: 'TLS certificate verification disabled',
+    trigger: (line) =>
+      /rejectUnauthorized\s*:\s*false|NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*['"]?0/.test(stripComments(line.content)),
+  },
+  {
     ruleId: 'MOCK-INJ',
     severity: 'critical',
     category: 'security',
@@ -194,7 +231,12 @@ export function runMockRules(parsedDiff: ParsedDiff, maxFindings = 100): Finding
 
   for (const file of parsedDiff.files) {
     for (const line of file.addedLines) {
+      // "review-ignore" or "review-ignore MOCK-007,MOCK-008" on the line suppresses findings.
+      // Critical rules are never suppressible: the diff author controls the comment, so it could hide their own eval().
+      const ignore = line.content.match(/review-ignore\b([^\n]*)/);
+      const ignoredIds = ignore ? ignore[1].match(/[A-Z]+-[A-Z0-9]+/g) : null;
       for (const rule of RULES) {
+        if (ignore && rule.severity !== 'critical' && (!ignoredIds || ignoredIds.includes(rule.ruleId))) continue;
         if (rule.trigger(line, file)) {
           const finding: Finding = {
             id: `${rule.ruleId}:${line.path}:${line.line}`,

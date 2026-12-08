@@ -18,6 +18,8 @@ export class DataStore extends EventEmitter {
     super();
     this.filePath = path.join(process.cwd(), 'data-store.json');
     this.load();
+    this.evict();
+    setInterval(() => this.evict(), 60 * 60 * 1000).unref();
   }
 
   private load() {
@@ -27,7 +29,20 @@ export class DataStore extends EventEmitter {
         const data = JSON.parse(raw);
         if (data.jobs) {
           for (const key of Object.keys(data.jobs)) {
-            this.jobs.set(key, data.jobs[key]);
+            const job: Job = data.jobs[key];
+            // A job that was queued/running when the process died will never finish: fail it so clients stop polling.
+            if (job.status === 'queued' || job.status === 'running') {
+              const error = { code: 'interrupted', message: 'Service restarted before this job finished. Please resubmit.' };
+              job.status = 'failed';
+              job.updatedAt = Date.now();
+              job.error = error;
+              job.events.push(
+                { event: 'status', data: JSON.stringify({ status: 'failed' }) },
+                { event: 'done', data: JSON.stringify({ total: 0, usage: job.usage, error }) }
+              );
+            }
+            this.jobs.set(key, job);
+            if (job.status === 'done') this.indexJob(job);
           }
         }
         if (data.idempotencyKeys) {
@@ -42,24 +57,84 @@ export class DataStore extends EventEmitter {
   }
 
   private saveTimeout: NodeJS.Timeout | null = null;
+  private writing = false;
+  private dirtyWhileWriting = false;
+
+  private snapshot(): string {
+    return JSON.stringify({
+      jobs: Object.fromEntries(this.jobs.entries()),
+      idempotencyKeys: Object.fromEntries(this.idempotencyKeys.entries()),
+    });
+  }
 
   private save() {
     if (this.saveTimeout) {
       return;
     }
-    this.saveTimeout = setTimeout(() => {
+    this.saveTimeout = setTimeout(async () => {
       this.saveTimeout = null;
+      if (this.writing) {
+        this.dirtyWhileWriting = true;
+        return;
+      }
+      this.writing = true;
       try {
-        const data = {
-          jobs: Object.fromEntries(this.jobs.entries()),
-          idempotencyKeys: Object.fromEntries(this.idempotencyKeys.entries()),
-        };
         // Write directly to file to prevent EPERM locks on Windows rename
-        fs.writeFileSync(this.filePath, JSON.stringify(data, null, 2), 'utf-8');
+        await fs.promises.writeFile(this.filePath, this.snapshot(), 'utf-8');
       } catch (e) {
         console.error('Failed to save store to disk:', e);
+      } finally {
+        this.writing = false;
+        if (this.dirtyWhileWriting) {
+          this.dirtyWhileWriting = false;
+          this.save();
+        }
       }
-    }, 0);
+    }, 250);
+  }
+
+  /** Synchronous write for shutdown. */
+  public flush() {
+    if (this.saveTimeout) clearTimeout(this.saveTimeout);
+    this.saveTimeout = null;
+    try {
+      fs.writeFileSync(this.filePath, this.snapshot(), 'utf-8');
+    } catch (e) {
+      console.error('Failed to flush store to disk:', e);
+    }
+  }
+
+  // Finished jobs older than the TTL, or beyond the newest MAX_JOBS, are dropped along with their idempotency keys.
+  private static readonly JOB_TTL_MS = 24 * 60 * 60 * 1000;
+  private static readonly MAX_JOBS = 500;
+
+  private evict() {
+    const now = Date.now();
+    const finished = [...this.jobs.values()]
+      .filter((j) => j.status === 'done' || j.status === 'failed')
+      .sort((a, b) => b.updatedAt - a.updatedAt);
+    let changed = false;
+    finished.forEach((job, i) => {
+      if (i < DataStore.MAX_JOBS && now - job.updatedAt < DataStore.JOB_TTL_MS) return;
+      this.jobs.delete(job.jobId);
+      for (const [hash, id] of this.cacheIndex) if (id === job.jobId) this.cacheIndex.delete(hash);
+      changed = true;
+    });
+    for (const [key, rec] of this.idempotencyKeys) {
+      if (!this.jobs.has(rec.jobId)) {
+        this.idempotencyKeys.delete(key);
+        changed = true;
+      }
+    }
+    if (changed) this.save();
+  }
+
+  // request hash -> id of a completed job, so cache lookups do not re-hash every stored diff
+  private cacheIndex = new Map<string, string>();
+
+  private indexJob(job: Job) {
+    const hash = getRequestHash(job.diff, job.options);
+    if (!this.cacheIndex.has(hash)) this.cacheIndex.set(hash, job.jobId);
   }
 
   public getJob(jobId: string): Job | undefined {
@@ -67,6 +142,7 @@ export class DataStore extends EventEmitter {
   }
 
   public createJob(jobId: string, diff: string, options: ReviewOptions): Job {
+    this.evict();
     const job: Job = {
       jobId,
       status: 'queued',
@@ -99,6 +175,7 @@ export class DataStore extends EventEmitter {
     };
 
     this.jobs.set(jobId, updatedJob);
+    if (updatedJob.status === 'done') this.indexJob(updatedJob);
     this.save();
     return updatedJob;
   }
@@ -131,16 +208,9 @@ export class DataStore extends EventEmitter {
   }
 
   public findCompletedCache(diff: string, options: ReviewOptions): Job | undefined {
-    const hash = getRequestHash(diff, options);
-    for (const job of this.jobs.values()) {
-      if (job.status === 'done') {
-        const jobHash = getRequestHash(job.diff, job.options);
-        if (jobHash === hash) {
-          return job;
-        }
-      }
-    }
-    return undefined;
+    const id = this.cacheIndex.get(getRequestHash(diff, options));
+    const job = id ? this.jobs.get(id) : undefined;
+    return job?.status === 'done' ? job : undefined;
   }
 }
 

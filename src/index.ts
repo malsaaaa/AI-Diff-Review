@@ -8,13 +8,24 @@ import { v4 as uuidv4 } from 'uuid';
 import { store } from './store.js';
 import { queue } from './queue.js';
 import { isValidUnifiedDiff } from './diff-parser.js';
+import { toSarif } from './sarif.js';
 import { ReviewOptions, Job } from './types.js';
 
 dotenv.config();
 
 const app = express();
 const PORT = process.env.PORT || 3000;
-const BEARER_TOKEN = process.env.AUTH_BEARER_TOKEN || 'default-super-secret-token';
+const BEARER_TOKEN = process.env.AUTH_BEARER_TOKEN;
+if (!BEARER_TOKEN) {
+  throw new Error('AUTH_BEARER_TOKEN is not set. Set it in .env or the host environment before starting.');
+}
+
+// Constant-time comparison; hashing first makes both buffers the same length.
+const tokenMatches = (candidate: string): boolean =>
+  crypto.timingSafeEqual(
+    crypto.createHash('sha256').update(candidate).digest(),
+    crypto.createHash('sha256').update(BEARER_TOKEN).digest()
+  );
 
 // Spec Declaration
 const SPEC = {
@@ -28,12 +39,25 @@ const SPEC = {
   },
 };
 
+const MAX_FINDINGS_CAP = 500;
+
 // Global rate limiting memory store for POST /v1/reviews
 const rateLimitWindowMs = 60 * 1000;
 const rateLimitMax = 30;
 const rateLimits = new Map<string, number[]>(); // ip -> timestamps
 
 // Middlewares
+
+// Behind a reverse proxy (Render) req.ip would otherwise be the proxy's address for every client.
+app.set('trust proxy', 1);
+
+// Drop idle IPs so the rate-limit map cannot grow without bound.
+setInterval(() => {
+  const now = Date.now();
+  for (const [ip, ts] of rateLimits) {
+    if (ts.every((t) => now - t >= rateLimitWindowMs)) rateLimits.delete(ip);
+  }
+}, rateLimitWindowMs).unref();
 
 // Enable CORS
 app.use(cors());
@@ -85,7 +109,7 @@ const authMiddleware = (req: Request, res: Response, next: NextFunction) => {
   }
 
   const token = authHeader.substring(7);
-  if (token !== BEARER_TOKEN) {
+  if (!tokenMatches(token)) {
     res.status(401).json({
       error: {
         code: 'unauthorized',
@@ -161,8 +185,8 @@ app.post('/v1/reviews', rateLimitMiddleware, (req: Request, res: Response) => {
 
   // Parse review options
   const provider = options?.provider === 'llm' ? 'llm' : 'mock';
-  const maxFindings = typeof options?.maxFindings === 'number' && options.maxFindings > 0 
-    ? options.maxFindings 
+  const maxFindings = Number.isInteger(options?.maxFindings) && options.maxFindings > 0
+    ? Math.min(options.maxFindings, MAX_FINDINGS_CAP)
     : 100;
 
   const reviewOptions: ReviewOptions = { provider, maxFindings };
@@ -242,6 +266,17 @@ app.get('/v1/reviews/:jobId', (req: Request, res: Response) => {
     return;
   }
 
+  if (req.query.format === 'sarif') {
+    if (job.status !== 'done') {
+      res.status(409).json({
+        error: { code: 'job_not_done', message: 'SARIF output is only available for finished jobs.' },
+      });
+      return;
+    }
+    res.status(200).type('application/sarif+json').send(JSON.stringify(toSarif(job.findings || [])));
+    return;
+  }
+
   const responseBody: any = {
     jobId: job.jobId,
     status: job.status,
@@ -302,7 +337,11 @@ app.get('/v1/reviews/:jobId/stream', (req: Request, res: Response) => {
     }
   };
 
+  // SSE comment line keeps idle connections from being dropped by proxies.
+  const heartbeat = setInterval(() => res.write(': ping\n\n'), 15000);
+
   const cleanup = () => {
+    clearInterval(heartbeat);
     store.off(`event:${jobId}`, eventHandler);
     res.end();
   };
@@ -311,14 +350,23 @@ app.get('/v1/reviews/:jobId/stream', (req: Request, res: Response) => {
 
   // Unsubscribe on client disconnect
   req.on('close', () => {
+    clearInterval(heartbeat);
     store.off(`event:${jobId}`, eventHandler);
   });
 });
 
 // Start Server
-app.listen(Number(PORT), '0.0.0.0', () => {
+const server = app.listen(Number(PORT), '0.0.0.0', () => {
   console.log(`AI Diff Review Service listening on port ${PORT}`);
   console.log(`Health Check: http://localhost:${PORT}/health`);
   console.log(`Service Spec: http://localhost:${PORT}/spec`);
-  console.log(`Authorization Token: ${BEARER_TOKEN}`);
 });
+
+// shortcut: running jobs are not drained; they are marked failed on next start. Upgrade if jobs get long.
+for (const sig of ['SIGTERM', 'SIGINT'] as const) {
+  process.on(sig, () => {
+    server.close();
+    store.flush();
+    process.exit(0);
+  });
+}
