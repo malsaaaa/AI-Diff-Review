@@ -76,6 +76,10 @@ test('puts instructions in the system message and wraps the diff in matching bou
   assert.equal(messages[0].role, 'system');
   assert.match(messages[0].content, /untrusted/);
   assert.match(messages[0].content, /JSON/);
+  // Noise-reduction guidance: no findings that need code outside the diff, no style nits, a severity guide.
+  assert.match(messages[0].content, /outside the diff/);
+  assert.match(messages[0].content, /style or formatting nits/);
+  assert.match(messages[0].content, /Severity guide/);
   assert.equal(messages[1].role, 'user');
   assert.match(messages[1].content, /^<<<(DIFF-[0-9a-f-]+)>>>\n[\s\S]*\n<<<END-\1>>>$/);
   assert.ok(messages[1].content.includes('eval(a);'));
