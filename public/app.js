@@ -1,30 +1,28 @@
-// DOM Elements
-const healthIndicator = document.getElementById('health-indicator');
-const uptimeBadge = document.getElementById('uptime-badge');
-const bearerTokenInput = document.getElementById('bearer-token');
-const toggleTokenBtn = document.getElementById('toggle-token-visibility');
-const providerSelect = document.getElementById('provider-select');
-const maxFindingsInput = document.getElementById('max-findings');
-const diffInput = document.getElementById('diff-input');
-const loadSampleBtn = document.getElementById('load-sample-btn');
-const clearDiffBtn = document.getElementById('clear-diff-btn');
-const reviewForm = document.getElementById('review-form');
-const submitBtn = document.getElementById('submit-btn');
-const submitSpinner = document.getElementById('submit-spinner');
-const jobStatusBadge = document.getElementById('job-status');
-const statChunks = document.getElementById('stat-chunks');
-const statCache = document.getElementById('stat-cache');
-const logConsole = document.getElementById('log-console');
-const findingsCount = document.getElementById('findings-count');
-const findingsList = document.getElementById('findings-list');
+// Elements
+const $ = (id) => document.getElementById(id);
+const healthDot = document.querySelector('.health-dot');
+const healthText = $('health-text');
+const tokenInput = $('bearer-token');
+const tokenToggle = $('toggle-token-visibility');
+const maxFindingsInput = $('max-findings');
+const diffInput = $('diff-input');
+const marked = $('marked');
+const sheetTitle = $('sheet-title');
+const sheetNote = $('sheet-note');
+const editActions = $('edit-actions');
+const reviewActions = $('review-actions');
+const editDiffBtn = $('edit-diff-btn');
+const reviewForm = $('review-form');
+const submitBtn = $('submit-btn');
+const jobState = $('job-state');
+const tally = $('tally');
+const jobFacts = $('job-facts');
+const logList = $('log-console');
+const unplaced = $('unplaced');
+const unplacedList = $('unplaced-list');
 
-// Specs Elements
-const specPayload = document.getElementById('spec-payload');
-const specChunk = document.getElementById('spec-chunk');
-const specConcurrency = document.getElementById('spec-concurrency');
-const specRate = document.getElementById('spec-rate');
+const SEVERITIES = ['critical', 'high', 'medium', 'low'];
 
-// Sample Diff Content
 const SAMPLE_DIFF = `diff --git a/src/db.ts b/src/db.ts
 index 1234567..89abcde 100644
 --- a/src/db.ts
@@ -55,374 +53,396 @@ index 1234567..89abcde 100644
 +// eval("inside comment"); // comment eval - should NOT trigger MOCK-001
 +`;
 
-// State
+// State for the current review
 let isSubmitting = false;
+let rowByLine = new Map();   // "path:newLine" -> row element
+let lastNoteAfter = new Map(); // row element -> last note inserted under it
+let counts = {};
+let findingTotal = 0;
 
-// Initialization
 function init() {
-  // Load saved token
-  const savedToken = localStorage.getItem('review_bearer_token');
-  if (savedToken) {
-    bearerTokenInput.value = savedToken;
-  }
+  const saved = localStorage.getItem('review_bearer_token');
+  if (saved) tokenInput.value = saved;
 
-  // Load Specs
   fetchSpecs();
-
-  // Poll Health immediately and every 10 seconds
   checkHealth();
   setInterval(checkHealth, 10000);
 
-  // Setup Event Listeners
-  toggleTokenBtn.addEventListener('click', toggleTokenVisibility);
-  loadSampleBtn.addEventListener('click', () => {
+  tokenToggle.addEventListener('click', () => {
+    const show = tokenInput.type === 'password';
+    tokenInput.type = show ? 'text' : 'password';
+    tokenToggle.textContent = show ? 'Hide' : 'Show';
+    tokenToggle.setAttribute('aria-pressed', String(show));
+  });
+  $('load-sample-btn').addEventListener('click', () => {
     diffInput.value = SAMPLE_DIFF;
-    logInfo('Sample diff loaded into editor.');
+    diffInput.focus();
   });
-  clearDiffBtn.addEventListener('click', () => {
+  $('clear-diff-btn').addEventListener('click', () => {
     diffInput.value = '';
-    logInfo('Editor cleared.');
+    diffInput.focus();
   });
-  reviewForm.addEventListener('submit', handleFormSubmit);
+  editDiffBtn.addEventListener('click', () => {
+    showMarked(false);
+    diffInput.focus();
+  });
+  reviewForm.addEventListener('submit', handleSubmit);
 }
 
-// Toggle Bearer Token password view
-function toggleTokenVisibility() {
-  if (bearerTokenInput.type === 'password') {
-    bearerTokenInput.type = 'text';
-    toggleTokenBtn.innerHTML = `
-      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path>
-        <line x1="1" y1="1" x2="23" y2="23"></line>
-      </svg>
-    `;
-  } else {
-    bearerTokenInput.type = 'password';
-    toggleTokenBtn.innerHTML = `
-      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
-        <circle cx="12" cy="12" r="3"></circle>
-      </svg>
-    `;
-  }
-}
+// ---------- service info ----------
 
-// Get spec version and limits
 async function fetchSpecs() {
   try {
     const res = await fetch('/spec');
-    if (!res.ok) throw new Error('Specs returned non-200');
-    const data = await res.json();
-    
-    specPayload.innerText = formatBytes(data.limits.maxPayloadBytes);
-    specChunk.innerText = formatBytes(data.limits.chunkBytes);
-    specConcurrency.innerText = `${data.limits.maxConcurrentJobs} Jobs`;
-    specRate.innerText = `${data.limits.rateLimitPerMinute} / min`;
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const { limits } = await res.json();
+    $('spec-payload').textContent = formatBytes(limits.maxPayloadBytes);
+    $('spec-chunk').textContent = formatBytes(limits.chunkBytes);
+    $('spec-concurrency').textContent = String(limits.maxConcurrentJobs);
+    $('spec-rate').textContent = `${limits.rateLimitPerMinute} per minute`;
   } catch (err) {
-    console.error('Failed to load specs:', err);
+    console.error('Could not load service limits:', err);
   }
 }
 
-// Get service health status
 async function checkHealth() {
   try {
     const res = await fetch('/health');
-    if (!res.ok) throw new Error('Health check non-200');
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
-
-    healthIndicator.innerHTML = `
-      <span class="status-dot dot-healthy"></span>
-      <span class="status-label">Healthy (v${data.version})</span>
-    `;
-    
-    const uptimeStr = formatUptime(data.uptimeSeconds);
-    uptimeBadge.innerText = `Uptime: ${uptimeStr}`;
-  } catch (err) {
-    healthIndicator.innerHTML = `
-      <span class="status-dot dot-unhealthy"></span>
-      <span class="status-label">Offline</span>
-    `;
-    uptimeBadge.innerText = 'Uptime: --:--:--';
+    healthDot.dataset.state = 'up';
+    healthText.textContent = `Service is up. Version ${data.version}, running for ${formatUptime(data.uptimeSeconds)}.`;
+  } catch {
+    healthDot.dataset.state = 'down';
+    healthText.textContent = 'Service is not answering.';
   }
 }
 
-// Form submit trigger
-async function handleFormSubmit(e) {
+// ---------- submit and stream ----------
+
+async function handleSubmit(e) {
   e.preventDefault();
   if (isSubmitting) return;
 
-  const token = bearerTokenInput.value.trim();
-  const provider = providerSelect.value;
+  const token = tokenInput.value.trim();
+  const provider = reviewForm.elements.provider.value;
   const maxFindings = parseInt(maxFindingsInput.value, 10);
   const diff = diffInput.value;
 
-  // Save token for next visits
   localStorage.setItem('review_bearer_token', token);
 
   setSubmitting(true);
-  clearConsole();
-  clearFindings();
-  updateJobStatus('queued');
-
-  logInfo(`Submitting code review to provider: "${provider}"...`);
+  resetResults();
+  setState('queued', 'Sending the diff.');
+  log(`Sending the diff to the ${provider === 'llm' ? 'AI model' : 'rules'} reviewer.`);
 
   try {
     const response = await fetch('/v1/reviews', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${token}`
-      },
-      body: JSON.stringify({
-        diff,
-        options: { provider, maxFindings }
-      })
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ diff, options: { provider, maxFindings } })
     });
-
     const data = await response.json();
 
     if (!response.ok) {
-      const errCode = data.error?.code || 'unknown';
-      const errMsg = data.error?.message || 'Server error';
-      logError(`Job Submission Rejected (${response.status}): [${errCode}] ${errMsg}`);
-      updateJobStatus('failed');
-      setSubmitting(false);
+      const code = data.error?.code || 'unknown';
+      const message = data.error?.message || 'The server rejected the request.';
+      const hint = response.status === 401 ? ' Check the access token.' : '';
+      fail(`The review was not accepted (${response.status}, ${code}). ${message}${hint}`);
       return;
     }
 
-    logSuccess(`Job accepted! Assigned Job ID: ${data.jobId}`);
-    updateJobStatus(data.status);
-
-    // Begin authenticated SSE streaming
-    await startSSEStream(data.jobId, token);
+    log(`Review accepted. Job ${data.jobId}.`);
+    renderMarked(diff);
+    showMarked(true);
+    setState(data.status, stateText(data.status));
+    await streamJob(data.jobId, token);
   } catch (err) {
-    logError(`Network/Request error: ${err.message}`);
-    updateJobStatus('failed');
-    setSubmitting(false);
+    fail(`The request failed: ${err.message}`);
   }
 }
 
-// Authenticated Stream using fetch and ReadableStream
-async function startSSEStream(jobId, token) {
-  logInfo(`Connecting to real-time events stream...`);
+async function streamJob(jobId, token) {
   try {
-    const response = await fetch(`/v1/reviews/${jobId}/stream`, {
-      headers: {
-        'Authorization': `Bearer ${token}`
-      }
-    });
-
+    const response = await fetch(`/v1/reviews/${jobId}/stream`, { headers: { Authorization: `Bearer ${token}` } });
     if (!response.ok) {
       const data = await response.json().catch(() => ({}));
-      const errCode = data.error?.code || 'unauthorized';
-      const errMsg = data.error?.message || 'Event stream authentication failed';
-      logError(`Stream connection failed (${response.status}): [${errCode}] ${errMsg}`);
-      updateJobStatus('failed');
-      setSubmitting(false);
+      fail(`Could not follow the review (${response.status}). ${data.error?.message || 'The event stream refused the connection.'}`);
       return;
     }
 
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
-
     while (true) {
       const { value, done } = await reader.read();
       if (done) break;
-
       buffer += decoder.decode(value, { stream: true });
-      const events = buffer.split('\n\n');
-      
-      // Save last partial block in buffer
-      buffer = events.pop();
+      const blocks = buffer.split('\n\n');
+      buffer = blocks.pop();
+      blocks.forEach(handleBlock);
+    }
+    if (buffer.trim()) handleBlock(buffer);
+  } catch (err) {
+    fail(`The event stream broke: ${err.message}`);
+    return;
+  }
+  setSubmitting(false);
+}
 
-      for (const rawEvent of events) {
-        if (rawEvent.trim()) {
-          parseAndHandleSSE(rawEvent);
+function handleBlock(block) {
+  let type = '';
+  let payload = '';
+  for (const line of block.split('\n')) {
+    if (line.startsWith('event:')) type = line.slice(6).trim();
+    else if (line.startsWith('data:')) payload = line.slice(5).trim();
+  }
+  if (!type || !payload) return;
+  try {
+    handleEvent(type, JSON.parse(payload));
+  } catch (err) {
+    console.error('Bad event payload:', err, payload);
+  }
+}
+
+function handleEvent(type, data) {
+  if (type === 'status') {
+    if (data.status === 'failed') return; // the done event carries the reason
+    setState(data.status, stateText(data.status));
+    log(`Status: ${data.status}.`);
+  } else if (type === 'finding') {
+    addFinding(data);
+  } else if (type === 'done') {
+    finish(data);
+  }
+}
+
+function finish(data) {
+  const usage = data.usage || {};
+  if (data.error) {
+    setState('failed', `The review failed. ${data.error.message}`);
+    log(`Failed: ${data.error.message}`, 'error');
+  } else {
+    const n = findingTotal;
+    setState('done', n === 0 ? 'Review finished. No findings.' : `Review finished. ${n} ${n === 1 ? 'finding' : 'findings'}.`);
+    log('Review finished.', 'done');
+  }
+
+  const facts = [];
+  if (usage.chunks) facts.push(`Reviewed in ${usage.chunks} ${usage.chunks === 1 ? 'chunk' : 'chunks'}.`);
+  if (usage.cacheHit) facts.push('This result came from the cache.');
+  if (usage.failedChunks) facts.push(`${usage.failedChunks} ${usage.failedChunks === 1 ? 'chunk' : 'chunks'} could not be reviewed, so this result is partial.`);
+  jobFacts.textContent = facts.join(' ');
+  jobFacts.hidden = facts.length === 0;
+  setSubmitting(false);
+}
+
+function fail(message) {
+  setState('failed', message);
+  log(message, 'error');
+  setSubmitting(false);
+}
+
+// ---------- the marked-up diff ----------
+
+// shortcut: assumes `git diff` output (each file starts with "diff --git"); upgrade if plain multi-file `diff -u` input matters.
+function parseRows(text) {
+  const rows = [];
+  let path = null;
+  let filePath = null;
+  let oldN = 0;
+  let newN = 0;
+  let inHunk = false;
+  const lines = text.replace(/\r\n/g, '\n').split('\n');
+  if (lines[lines.length - 1] === '') lines.pop();
+
+  for (const raw of lines) {
+    if (raw.startsWith('diff --git ')) {
+      inHunk = false;
+      path = raw.match(/ b\/(.+)$/)?.[1] ?? null;
+      filePath = path;
+      rows.push({ type: 'file', text: path || raw });
+      continue;
+    }
+    const hunk = raw.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+    if (hunk) {
+      inHunk = true;
+      oldN = Number(hunk[1]);
+      newN = Number(hunk[2]);
+      rows.push({ type: 'hunk', text: raw });
+      continue;
+    }
+    if (!inHunk) {
+      if (raw.startsWith('+++ ') && raw.slice(4) !== '/dev/null') {
+        path = raw.slice(4).replace(/^b\//, '');
+        if (path !== filePath) {
+          filePath = path;
+          rows.push({ type: 'file', text: path });
         }
       }
+      continue; // other header lines (index, ---, mode) are not shown
     }
-
-    // Finish remaining buffer
-    if (buffer.trim()) {
-      parseAndHandleSSE(buffer);
-    }
-  } catch (err) {
-    logError(`Event stream encountered an issue: ${err.message}`);
-    updateJobStatus('failed');
-    setSubmitting(false);
+    const sign = raw[0];
+    if (sign === '+') rows.push({ type: 'add', sign: '+', text: raw.slice(1), newN, path }), newN++;
+    else if (sign === '-') rows.push({ type: 'del', sign: '−', text: raw.slice(1), oldN }), oldN++;
+    else if (sign === '\\') continue;
+    else rows.push({ type: 'ctx', sign: '', text: raw.slice(1), oldN, newN, path }), oldN++, newN++;
   }
+  return rows;
 }
 
-// Parse SSE blocks
-function parseAndHandleSSE(rawEvent) {
-  const lines = rawEvent.split('\n');
-  let eventType = '';
-  let dataStr = '';
+function renderMarked(diff) {
+  rowByLine = new Map();
+  lastNoteAfter = new Map();
+  const frag = document.createDocumentFragment();
 
-  for (const line of lines) {
-    if (line.startsWith('event:')) {
-      eventType = line.substring(6).trim();
-    } else if (line.startsWith('data:')) {
-      dataStr = line.substring(5).trim();
-    }
-  }
-
-  if (!eventType || !dataStr) return;
-
-  try {
-    const data = JSON.parse(dataStr);
-    handleSSEEvent(eventType, data);
-  } catch (err) {
-    console.error('Failed to parse SSE payload:', err, dataStr);
-  }
-}
-
-// Process single SSE event
-function handleSSEEvent(eventType, data) {
-  if (eventType === 'status') {
-    updateJobStatus(data.status);
-    if (data.status === 'running') {
-      logInfo('Job status updated: RUNNING (reviewing chunks).');
-    } else if (data.status === 'done') {
-      logSuccess('Job status updated: COMPLETED.');
-    } else if (data.status === 'failed') {
-      logError('Job status updated: FAILED.');
-      setSubmitting(false);
-    }
-  } else if (eventType === 'finding') {
-    logWarning(`Finding: [${data.ruleId}] in ${data.path}:${data.line}`);
-    renderFinding(data);
-  } else if (eventType === 'done') {
-    statChunks.innerText = `Chunks: ${data.usage?.chunks || '-'}`;
-    statCache.innerText = `Cache: ${data.usage?.cacheHit ? 'HIT' : 'MISS'}`;
-    
-    if (data.error) {
-      logError(`Job processing failed: ${data.error.message}`);
+  for (const r of parseRows(diff)) {
+    const el = document.createElement('div');
+    el.className = `row ${r.type}`;
+    if (r.type === 'file' || r.type === 'hunk') {
+      el.textContent = r.text;
     } else {
-      logSuccess(`Job finished. Stream completed successfully. Count: ${data.total} findings.`);
+      el.append(
+        cell('n', r.type === 'add' ? '' : r.oldN),
+        cell('n', r.type === 'del' ? '' : r.newN),
+        cell('sign', r.sign),
+        cell('code', r.text)
+      );
+      if (r.newN && r.path) rowByLine.set(`${r.path}:${r.newN}`, el);
     }
-    setSubmitting(false);
+    frag.append(el);
   }
+  marked.replaceChildren(frag);
 }
 
-// Render finding cards dynamically
-function renderFinding(finding) {
-  // Remove placeholder
-  const placeholder = findingsList.querySelector('.findings-placeholder');
-  if (placeholder) {
-    placeholder.remove();
+function cell(cls, text) {
+  const s = document.createElement('span');
+  s.className = cls;
+  s.textContent = text;
+  return s;
+}
+
+function showMarked(on) {
+  marked.hidden = !on;
+  diffInput.hidden = on;
+  editActions.hidden = on;
+  reviewActions.hidden = !on;
+  sheetTitle.textContent = on ? 'Reviewed diff' : 'Diff';
+  sheetNote.textContent = on
+    ? 'Each finding is written under the line it is about.'
+    : 'Paste the output of git diff.';
+}
+
+function noteFor(f, withLocation) {
+  const note = document.createElement('div');
+  note.className = 'note';
+  note.dataset.severity = f.severity;
+
+  const title = document.createElement('div');
+  title.className = 'note-title';
+  title.textContent = f.title;
+
+  const meta = document.createElement('div');
+  meta.className = 'note-meta';
+  const sev = document.createElement('span');
+  sev.className = 'sev-name';
+  sev.textContent = cap(f.severity);
+  meta.append(sev, ` ${f.category}, rule ${f.ruleId}`);
+  if (withLocation) meta.append(`, ${f.path} line ${f.line}`);
+
+  note.append(title, meta);
+  if (withLocation && f.evidence) {
+    const pre = document.createElement('pre');
+    pre.textContent = f.evidence;
+    note.append(pre);
   }
-
-  const countBadge = document.getElementById('findings-count');
-  const count = parseInt(countBadge.innerText, 10) + 1;
-  countBadge.innerText = count.toString();
-
-  const card = document.createElement('div');
-  card.className = 'finding-card';
-
-  card.innerHTML = `
-    <div class="finding-meta">
-      <div class="finding-badges">
-        <span class="card-badge ${finding.severity}">${finding.severity}</span>
-        <span class="card-badge ${finding.category}">${finding.category}</span>
-      </div>
-      <span class="finding-rule-id">${finding.ruleId}</span>
-    </div>
-    <div class="finding-path">${finding.path}:${finding.line}</div>
-    <div class="finding-title">${escapeHtml(finding.title)}</div>
-    <pre class="finding-evidence"><code>${escapeHtml(finding.evidence)}</code></pre>
-  `;
-
-  findingsList.appendChild(card);
-  // Auto Scroll to latest finding
-  card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  return note;
 }
 
-// Helpers
+function addFinding(f) {
+  findingTotal++;
+  counts[f.severity] = (counts[f.severity] || 0) + 1;
+  renderTally();
+  log(`Found ${f.severity} issue in ${f.path} line ${f.line}.`);
 
-function setSubmitting(submitting) {
-  isSubmitting = submitting;
-  if (submitting) {
-    submitBtn.disabled = true;
-    submitSpinner.classList.remove('hidden');
-    submitBtn.querySelector('span').innerText = 'Processing Review...';
-  } else {
-    submitBtn.disabled = false;
-    submitSpinner.classList.add('hidden');
-    submitBtn.querySelector('span').innerText = 'Run Code Review';
+  const row = rowByLine.get(`${f.path}:${f.line}`);
+  if (!row) {
+    unplaced.hidden = false;
+    unplacedList.append(noteFor(f, true));
+    return;
   }
+  const note = noteFor(f, false);
+  (lastNoteAfter.get(row) || row).after(note);
+  lastNoteAfter.set(row, note);
+  row.classList.add('flagged');
+  if (findingTotal === 1) note.scrollIntoView({ block: 'center' });
 }
 
-function updateJobStatus(status) {
-  jobStatusBadge.className = `job-status-badge ${status}`;
-  jobStatusBadge.innerText = status;
-  jobStatusBadge.classList.remove('hidden');
+function renderTally() {
+  tally.replaceChildren(
+    ...SEVERITIES.filter((s) => counts[s]).map((s) => {
+      const li = document.createElement('li');
+      li.dataset.severity = s;
+      li.textContent = `${counts[s]} ${s}`;
+      return li;
+    })
+  );
+  tally.hidden = findingTotal === 0;
 }
 
-function clearConsole() {
-  logConsole.innerHTML = '';
+// ---------- state helpers ----------
+
+function resetResults() {
+  counts = {};
+  findingTotal = 0;
+  tally.replaceChildren();
+  tally.hidden = true;
+  jobFacts.hidden = true;
+  unplacedList.replaceChildren();
+  unplaced.hidden = true;
+  logList.replaceChildren();
 }
 
-function clearFindings() {
-  findingsCount.innerText = '0';
-  findingsList.innerHTML = '<div class="findings-placeholder">No findings detected yet.</div>';
-  statChunks.innerText = 'Chunks: -';
-  statCache.innerText = 'Cache: -';
+function setSubmitting(on) {
+  isSubmitting = on;
+  submitBtn.disabled = on;
+  submitBtn.textContent = on ? 'Reviewing…' : 'Review diff';
+  editDiffBtn.disabled = on;
 }
 
-function logInfo(msg) {
-  writeToConsole(msg, 'info');
+function setState(state, text) {
+  jobState.dataset.state = state;
+  jobState.textContent = text;
 }
 
-function logSuccess(msg) {
-  writeToConsole(msg, 'success');
+function stateText(status) {
+  return { queued: 'Queued. Waiting for a free worker.', running: 'Reviewing the diff.', done: 'Review finished.' }[status] || status;
 }
 
-function logWarning(msg) {
-  writeToConsole(msg, 'warning');
+function log(msg, kind = '') {
+  const li = document.createElement('li');
+  if (kind) li.dataset.kind = kind;
+  li.textContent = `${new Date().toLocaleTimeString()}  ${msg}`;
+  logList.append(li);
+  logList.scrollTop = logList.scrollHeight;
 }
 
-function logError(msg) {
-  writeToConsole(msg, 'error');
-}
-
-function writeToConsole(msg, type) {
-  const placeholder = logConsole.querySelector('.console-placeholder');
-  if (placeholder) {
-    placeholder.remove();
-  }
-
-  const entry = document.createElement('div');
-  entry.className = `log-entry ${type}`;
-  entry.innerText = `[${new Date().toLocaleTimeString()}] ${msg}`;
-  logConsole.appendChild(entry);
-  logConsole.scrollTop = logConsole.scrollHeight;
+function cap(s) {
+  return s.charAt(0).toUpperCase() + s.slice(1);
 }
 
 function formatBytes(bytes) {
-  if (bytes === 0) return '0 B';
-  const k = 1024;
+  if (!bytes) return '0 B';
   const sizes = ['B', 'KiB', 'MiB', 'GiB'];
-  const i = Math.floor(Math.log(bytes) / Math.log(k));
-  return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
+  const i = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), sizes.length - 1);
+  return `${parseFloat((bytes / 1024 ** i).toFixed(2))} ${sizes[i]}`;
 }
 
 function formatUptime(seconds) {
-  const h = Math.floor(seconds / 3600).toString().padStart(2, '0');
-  const m = Math.floor((seconds % 3600) / 60).toString().padStart(2, '0');
-  const s = Math.floor(seconds % 60).toString().padStart(2, '0');
-  return `${h}:${m}:${s}`;
+  if (seconds < 60) return `${Math.floor(seconds)} s`;
+  const m = Math.floor(seconds / 60);
+  if (m < 60) return `${m} min`;
+  return `${Math.floor(m / 60)} h ${m % 60} min`;
 }
 
-function escapeHtml(unsafe) {
-  return unsafe
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#039;");
-}
-
-// Run startup logic
 document.addEventListener('DOMContentLoaded', init);

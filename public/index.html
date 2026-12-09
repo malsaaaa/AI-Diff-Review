@@ -3,171 +3,99 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>AI Diff Review Dashboard</title>
-  <!-- Google Fonts: Inter -->
+  <title>Diff Review</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;600;800&family=Spline+Sans+Mono:wght@400;500&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="index.css">
 </head>
 <body>
-  <div class="app-container">
-    <!-- Header -->
-    <header class="app-header">
-      <div class="header-logo-group">
-        <div class="logo-icon">
-          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-            <polyline points="14 2 14 8 20 8"></polyline>
-            <line x1="16" y1="13" x2="8" y2="13"></line>
-            <line x1="16" y1="17" x2="8" y2="17"></line>
-            <polyline points="10 9 9 9 8 9"></polyline>
-          </svg>
-        </div>
-        <div class="logo-text">
-          <h1>AI Diff Review</h1>
-          <span class="sub-text">Asynchronous Code Quality Pipeline</span>
-        </div>
-      </div>
-      
-      <div class="header-status-group">
-        <div class="status-indicator" id="health-indicator">
-          <span class="status-dot dot-unknown"></span>
-          <span class="status-label">Checking health...</span>
-        </div>
-        <div class="uptime-badge" id="uptime-badge">Uptime: --:--:--</div>
-      </div>
+  <div class="page">
+    <header class="top">
+      <h1 class="wordmark">Diff Review</h1>
+      <p class="health" id="health" role="status">
+        <span class="health-dot" data-state="unknown"></span>
+        <span id="health-text">Checking service</span>
+      </p>
     </header>
 
-    <!-- Main Grid -->
-    <main class="app-grid">
-      <!-- Left Panel: Input & Controls -->
-      <section class="panel panel-controls">
-        <div class="panel-header">
-          <h2>Review Configuration</h2>
-          <p class="panel-desc">Configure target provider, limits, and authentication token.</p>
+    <main class="desk">
+      <!-- The diff: pasted here, then marked up in place once the review runs -->
+      <section class="sheet" aria-labelledby="sheet-title">
+        <div class="sheet-bar">
+          <h2 id="sheet-title">Diff</h2>
+          <p class="sheet-note" id="sheet-note">Paste the output of <code>git diff</code>.</p>
+          <div class="sheet-actions" id="edit-actions">
+            <button type="button" class="link-btn" id="load-sample-btn">Try a sample</button>
+            <button type="button" class="link-btn" id="clear-diff-btn">Clear</button>
+          </div>
+          <div class="sheet-actions" id="review-actions" hidden>
+            <button type="button" class="link-btn" id="edit-diff-btn">Edit diff</button>
+          </div>
         </div>
 
-        <form id="review-form" class="control-form">
-          <!-- Auth Token Input -->
-          <div class="form-group">
-            <label for="bearer-token">Bearer Token</label>
-            <div class="input-wrapper">
-              <input type="password" id="bearer-token" placeholder="Bearer Authorization Token" required>
-              <button type="button" id="toggle-token-visibility" class="btn-icon">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
-                  <circle cx="12" cy="12" r="3"></circle>
-                </svg>
-              </button>
+        <textarea id="diff-input" form="review-form" spellcheck="false" aria-label="Unified diff" placeholder="diff --git a/src/app.ts b/src/app.ts&#10;--- a/src/app.ts&#10;+++ b/src/app.ts&#10;@@ -1,3 +1,4 @@&#10;..." required></textarea>
+
+        <div class="marked" id="marked" hidden tabindex="0" aria-label="Reviewed diff with findings"></div>
+
+        <section class="unplaced" id="unplaced" hidden aria-labelledby="unplaced-title">
+          <h3 id="unplaced-title">Findings that don't match a line in this diff</h3>
+          <div id="unplaced-list"></div>
+        </section>
+      </section>
+
+      <!-- The margin: everything you set, and what is happening -->
+      <aside class="margin" aria-label="Review settings and progress">
+        <form id="review-form" class="setup">
+          <div class="field">
+            <label for="bearer-token">Access token</label>
+            <div class="inline">
+              <input type="password" id="bearer-token" autocomplete="off" placeholder="The API bearer token" required>
+              <button type="button" class="link-btn" id="toggle-token-visibility" aria-pressed="false">Show</button>
             </div>
           </div>
 
-          <!-- Horizontal Options Grid -->
-          <div class="form-row">
-            <div class="form-group">
-              <label for="provider-select">Review Provider</label>
-              <select id="provider-select">
-                <option value="mock">mock (Deterministic Rules)</option>
-                <option value="llm">llm (AI model)</option>
-              </select>
-            </div>
+          <fieldset class="field">
+            <legend>Reviewer</legend>
+            <label class="choice">
+              <input type="radio" name="provider" value="mock" checked>
+              <span class="choice-name">Rules</span>
+              <span class="choice-help">Fixed checks. Instant and free.</span>
+            </label>
+            <label class="choice">
+              <input type="radio" name="provider" value="llm">
+              <span class="choice-name">AI model</span>
+              <span class="choice-help">Reads the diff in chunks. Slower, and limited by the model host's quota.</span>
+            </label>
+          </fieldset>
 
-            <div class="form-group">
-              <label for="max-findings">Max Findings</label>
-              <input type="number" id="max-findings" value="100" min="1" max="1000">
-            </div>
+          <div class="field">
+            <label for="max-findings">Findings to keep</label>
+            <input type="number" id="max-findings" value="100" min="1" max="1000">
           </div>
 
-          <!-- Diff Input Area -->
-          <div class="form-group flex-grow">
-            <div class="textarea-header">
-              <label for="diff-input">Unified Diff Contents</label>
-              <div class="textarea-actions">
-                <button type="button" class="btn btn-secondary btn-small" id="load-sample-btn">Load Sample Diff</button>
-                <button type="button" class="btn btn-secondary btn-small" id="clear-diff-btn">Clear</button>
-              </div>
-            </div>
-            <textarea id="diff-input" placeholder="Paste your git diff --git ... here..." required></textarea>
-          </div>
-
-          <!-- Submit Controls -->
-          <div class="form-actions">
-            <button type="submit" class="btn btn-primary btn-block" id="submit-btn">
-              <span>Run Code Review</span>
-              <div class="spinner hidden" id="submit-spinner"></div>
-            </button>
-          </div>
+          <button type="submit" class="run" id="submit-btn">Review diff</button>
         </form>
-      </section>
 
-      <!-- Right Panel: Results & Stream -->
-      <section class="panel panel-results">
-        <div class="panel-header">
-          <div class="results-header-row">
-            <h2>Analysis Output</h2>
-            <div class="job-status-badge hidden" id="job-status">idle</div>
-          </div>
-          <p class="panel-desc">Real-time status changes, streaming events, and final scan findings.</p>
-        </div>
+        <section class="progress" aria-labelledby="progress-title">
+          <h2 id="progress-title">Progress</h2>
+          <p class="state" id="job-state" data-state="idle" role="status">Nothing running. Paste a diff and review it.</p>
+          <ul class="tally" id="tally" hidden></ul>
+          <p class="facts" id="job-facts" hidden></p>
+          <details class="activity">
+            <summary>Activity log</summary>
+            <ol class="log" id="log-console" aria-live="off"></ol>
+          </details>
+        </section>
 
-        <div class="results-layout">
-          <!-- Job Details & SSE Event Logs -->
-          <div class="results-section job-monitor">
-            <div class="section-header">
-              <h3>Live Stream Log</h3>
-              <div class="stream-stats" id="stream-stats">
-                <span id="stat-chunks" class="badge">Chunks: -</span>
-                <span id="stat-cache" class="badge">Cache: -</span>
-              </div>
-            </div>
-            
-            <div class="log-console-wrapper">
-              <div class="log-console" id="log-console">
-                <div class="console-placeholder">Waiting for review execution...</div>
-              </div>
-            </div>
-          </div>
-
-          <!-- Findings List -->
-          <div class="results-section findings-viewer">
-            <div class="section-header">
-              <h3>Detected Findings</h3>
-              <span class="findings-count-badge" id="findings-count">0</span>
-            </div>
-            
-            <div class="findings-list-wrapper">
-              <div class="findings-list" id="findings-list">
-                <div class="findings-placeholder">No findings detected yet.</div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
+        <dl class="limits" aria-label="Service limits">
+          <div><dt>Largest diff</dt><dd id="spec-payload">–</dd></div>
+          <div><dt>Chunk size</dt><dd id="spec-chunk">–</dd></div>
+          <div><dt>Parallel reviews</dt><dd id="spec-concurrency">–</dd></div>
+          <div><dt>Requests allowed</dt><dd id="spec-rate">–</dd></div>
+        </dl>
+      </aside>
     </main>
-
-    <!-- Footer / Specification Info -->
-    <footer class="app-footer">
-      <div class="footer-spec-item">
-        <span class="spec-label">Payload limit:</span>
-        <span class="spec-value" id="spec-payload">--</span>
-      </div>
-      <div class="footer-spec-item">
-        <span class="spec-label">Chunk limit:</span>
-        <span class="spec-value" id="spec-chunk">--</span>
-      </div>
-      <div class="footer-spec-item">
-        <span class="spec-label">Max concurrency:</span>
-        <span class="spec-value" id="spec-concurrency">--</span>
-      </div>
-      <div class="footer-spec-item">
-        <span class="spec-label">Rate limit:</span>
-        <span class="spec-value" id="spec-rate">--</span>
-      </div>
-      <div class="footer-version">
-        <span>Spec: v1.0</span> | <span>Version: v1.0.0</span>
-      </div>
-    </footer>
   </div>
 
   <script src="app.js" type="module"></script>
