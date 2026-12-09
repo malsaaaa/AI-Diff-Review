@@ -130,7 +130,7 @@ A finding looks like this:
 }
 ```
 
-`suggestion` says how to fix the problem. The Rules reviewer always includes it, and it also appears in the dashboard, in SARIF and in the GitHub Action comments. The AI model reviewer does not provide one yet.
+`suggestion` says how to fix the problem. The Rules reviewer always includes it. The AI model reviewer includes one when the model has a concrete fix, written for that code and capped at 300 characters, so treat it as advice to check, not a patch to apply. It appears in the dashboard, in SARIF and in the GitHub Action comments.
 
 A job's `status` goes `queued`, `running`, then `done` or `failed`. `usage` reports `inputBytes`, `chunks` and `cacheHit`.
 

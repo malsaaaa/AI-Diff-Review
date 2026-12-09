@@ -73,12 +73,13 @@ Severity guide:
 Start the ruleId with the prefix for its category: LLM-SEC- (security), LLM-BUG- (correctness), LLM-PERF- (performance) or LLM-STYLE- (style), then a number.
 
 Reply with one JSON object and nothing else, in exactly this shape:
-{"findings":[{"ruleId":"LLM-SEC-001","path":"src/a.ts","line":2,"severity":"high","category":"security","title":"short title","evidence":"+the offending line"}]}
+{"findings":[{"ruleId":"LLM-SEC-001","path":"src/a.ts","line":2,"severity":"high","category":"security","title":"short title","evidence":"+the offending line","suggestion":"how to fix it"}]}
 - "ruleId": a machine-readable ID such as LLM-SEC-001 (see the prefixes above).
 - "severity": one of critical, high, medium, low.
 - "category": one of security, correctness, performance, style.
 - "path": the file path from the diff. "line": the line number in the NEW file (an integer).
 - "evidence": the offending added line verbatim, including the leading "+".
+- "suggestion": how to fix it in this code, in one or two plain sentences under 200 characters. No code fences. Leave it out if you have no concrete fix.
 Each finding must point at an actual added line. Report at most ${maxFindings} findings, the most important first. Use {"findings":[]} when there is nothing to report.
 `;
 
@@ -152,6 +153,8 @@ Each finding must point at an actual added line. Report at most ${maxFindings} f
       const path = typeof f.path === 'string' ? f.path : 'unknown';
       const line = typeof f.line === 'number' ? f.line : 1;
       const ruleId = typeof f.ruleId === 'string' ? f.ruleId : 'LLM-REVIEW';
+      // Model output: one line of text, capped, so it cannot bloat a response or a PR comment.
+      const suggestion = typeof f.suggestion === 'string' ? f.suggestion.replace(/\s+/g, ' ').trim().slice(0, 300) : '';
 
       return {
         id: `${ruleId}:${path}:${line}`,
@@ -162,6 +165,7 @@ Each finding must point at an actual added line. Report at most ${maxFindings} f
         category: ['security', 'correctness', 'performance', 'style'].includes(f.category) ? f.category : 'correctness',
         title: typeof f.title === 'string' ? f.title : 'AI Review Finding',
         evidence: typeof f.evidence === 'string' ? f.evidence : '',
+        ...(suggestion && { suggestion }),
       };
     });
 

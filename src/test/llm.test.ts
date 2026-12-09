@@ -62,6 +62,26 @@ test('calls the default endpoint with a bearer key, JSON mode and a timeout sign
   assert.ok(calls[0].init.signal instanceof AbortSignal);
 });
 
+test('asks the model for a suggestion and passes it through as one tidy line', async () => {
+  stubFetch(async () => ok([finding({ suggestion: '  Remove eval.\n  Call the function directly.  ' })]));
+  const [f] = await runLlmRules(DIFF);
+  assert.match(JSON.parse(String(calls[0].init.body)).messages[0].content, /"suggestion"/);
+  assert.equal(f.suggestion, 'Remove eval. Call the function directly.');
+});
+
+test('caps a long suggestion and leaves the field out when it is missing, empty or not text', async () => {
+  stubFetch(async () => ok([
+    finding({ suggestion: 'x'.repeat(1000) }),
+    finding({ ruleId: 'LLM-SQL-001', line: 3, evidence: '+const q = "SELECT * FROM t WHERE id=" + id;', suggestion: '   ' }),
+    finding({ ruleId: 'LLM-SEC-002', suggestion: { text: 'not a string' } }),
+    finding({ ruleId: 'LLM-SEC-003' }),
+  ]));
+  const out = await runLlmRules(DIFF);
+  const by = (id: string) => out.find((f) => f.ruleId === id)!;
+  assert.equal(by('LLM-SEC-001').suggestion!.length, 300);
+  for (const id of ['LLM-SQL-001', 'LLM-SEC-002', 'LLM-SEC-003']) assert.equal('suggestion' in by(id), false, id);
+});
+
 test('honors LLM_BASE_URL and LLM_MODEL', async () => {
   process.env.LLM_BASE_URL = 'https://api.example.com/v1/';
   process.env.LLM_MODEL = 'some-model';
