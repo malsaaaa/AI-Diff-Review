@@ -1,0 +1,15 @@
+name: AI Diff Review
+on: pull_request
+permissions:
+  contents: read
+  pull-requests: write
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: malsaaaa/AI-Diff-Review@main
+        with:
+          service-url: https://ai-diff-review-c8pe.onrender.com
+          token: ${{ secrets.REVIEW_TOKEN }}
+          fail-on: high
+          provider: mock
