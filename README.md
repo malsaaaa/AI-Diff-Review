@@ -57,7 +57,26 @@ SESSION_SECRET=another-long-random-string
 GITHUB_ALLOWED_USERS=your-username,a-friend
 ```
 
-Only the usernames in `GITHUB_ALLOWED_USERS` can sign in, so strangers cannot use up the AI model's quota. Sessions last 7 days, are kept in a signed cookie, and survive restarts. The server reads your GitHub username and then discards GitHub's token. Do not reuse `AUTH_BEARER_TOKEN` as the session secret, since changing one would then log out the other.
+Only the usernames in `GITHUB_ALLOWED_USERS` can sign in, so strangers cannot use up the AI model's quota. To let everyone with a GitHub account in, see "Run it as a public service" below. Sessions last 7 days, are kept in a signed cookie, and survive restarts. The server reads your GitHub username and then discards GitHub's token. Do not reuse `AUTH_BEARER_TOKEN` as the session secret, since changing one would then log out the other.
+
+### Run it as a public service (optional)
+
+By default only the people you name can sign in, and everyone they invite shares one token. To let anyone use your copy, set these on the host:
+
+```env
+GITHUB_ALLOWED_USERS=*              # any GitHub user may sign in
+AI_MODEL_USERS=your-username        # who may use the AI model without a limit
+AI_MODEL_DAILY_LIMIT=3              # AI-model reviews per other person per 24 hours (0 turns it off for them)
+AI_MODEL_DAILY_TOTAL=50             # AI-model reviews per 24 hours for all of them together
+```
+
+- **Rules reviewer:** open to everyone who signs in. It is instant and costs nothing.
+- **AI model:** your model host has one quota for everybody, so people who are not trusted get a small daily allowance, and the whole group shares a daily total. The dashboard shows how many are left. A review that is already cached costs nothing and is not counted. The counts are kept in memory, so a restart starts them again.
+- **Trusted people:** with a named `GITHUB_ALLOWED_USERS` list (no `*`), everyone on the list is trusted. With `*`, only people in `AI_MODEL_USERS` are. The admin token (`AUTH_BEARER_TOKEN`) is never limited.
+- **API keys:** a signed-in person opens "API keys" on the dashboard and creates a key (up to 5). A key works anywhere the token does, reviews as its owner with their allowance, and can be revoked at once. Only a hash of it is stored, so it is shown once. Keys cannot make more keys. A key stops working if its owner is no longer allowed in.
+- **Rate limit:** 30 reviews a minute per signed-in person or key (per address for the admin token), so teams on a shared runner do not use each other's allowance.
+- **Privacy:** a diff is someone's code. It is stored on the server for the time its author picks (up to `REVIEW_MAX_TTL_HOURS`), and anyone signed in who has the review's link can read it. The dashboard says so next to the lifetime menu.
+- **Keep it running:** a public service needs a host that stays awake and keeps its data. Render's free plan sleeps after 15 idle minutes and loses everything on a restart, which also deletes every API key. Use Redis (next section), or a host with a persistent disk, before inviting people.
 
 ### Keep reviews across restarts (optional)
 
@@ -178,7 +197,7 @@ Whoever makes a review chooses how long it is kept: the "Keep this review for" m
 
 ## GitHub Action
 
-Review every pull request using your own deployed copy of the service. Save its token as a repository secret named `REVIEW_TOKEN`:
+Review every pull request using a deployed copy of the service. Save its token, or a personal API key from the dashboard if the service is public, as a repository secret named `REVIEW_TOKEN`:
 
 ```yaml
 name: AI Diff Review

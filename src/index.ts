@@ -7,6 +7,9 @@ import { v4 as uuidv4 } from 'uuid';
 
 import { store, DataStore } from './store.js';
 import { authRouter, getSessionLogin, isSameOrigin } from './github-auth.js';
+import { accountRouter } from './accounts.js';
+import { aiQuota, mayUseService } from './access.js';
+import { looksLikeKey } from './api-keys.js';
 import { queue } from './queue.js';
 import { isValidUnifiedDiff } from './diff-parser.js';
 import { toSarif } from './sarif.js';
@@ -99,11 +102,20 @@ app.use((err: any, req: Request, res: Response, next: NextFunction) => {
 
 // Sign in with GitHub (/auth/*). Public routes, off unless configured.
 app.use(authRouter);
+app.use(accountRouter);
 
 // Authentication Middleware for /v1/*: the bearer token, or a GitHub sign-in session from this site.
 const authMiddleware = (req: Request, res: Response, next: NextFunction) => {
   const authHeader = req.headers.authorization;
-  if (authHeader?.startsWith('Bearer ') && tokenMatches(authHeader.substring(7))) {
+  const token = authHeader?.startsWith('Bearer ') ? authHeader.substring(7) : '';
+  if (token && tokenMatches(token)) {
+    next();
+    return;
+  }
+  // A personal API key counts as its owner, for as long as the owner is still allowed in.
+  const key = looksLikeKey(token) ? store.findApiKey(token) : undefined;
+  if (key && mayUseService(key.login)) {
+    res.locals.login = key.login;
     next();
     return;
   }
@@ -132,9 +144,10 @@ const authMiddleware = (req: Request, res: Response, next: NextFunction) => {
   });
 };
 
-// Rate Limiter Middleware for POST /v1/reviews
+// Rate Limiter Middleware for POST /v1/reviews. Signed-in people and API keys are counted per person: a GitHub Actions
+// runner shares its address with many other users, so counting by address would punish them for each other.
 const rateLimitMiddleware = (req: Request, res: Response, next: NextFunction) => {
-  const ip = req.ip || req.socket.remoteAddress || 'unknown';
+  const ip = res.locals.login ? `user:${String(res.locals.login).toLowerCase()}` : req.ip || req.socket.remoteAddress || 'unknown';
   const now = Date.now();
 
   let timestamps = rateLimits.get(ip) || [];
@@ -235,6 +248,24 @@ app.post('/v1/reviews', rateLimitMiddleware, (req: Request, res: Response) => {
 
   // 2. Check Caching
   const cachedJob = store.findCompletedCache(diff, reviewOptions);
+  // The AI model's host has one quota for everybody, so people who are not trusted get a small daily allowance.
+  // A cached result costs the host nothing, so it is not counted.
+  if (!cachedJob && provider === 'llm' && res.locals.login) {
+    const taken = aiQuota.take(res.locals.login);
+    if (!taken.ok) {
+      const limit = aiQuota.status(res.locals.login).limit;
+      res.setHeader('Retry-After', String(taken.retryAfterSeconds));
+      res.status(429).json({
+        error: {
+          code: 'ai_quota',
+          message: taken.reason === 'person'
+            ? `You have used your ${limit} AI-model reviews for today. Use the Rules reviewer, or try again in about ${Math.ceil(taken.retryAfterSeconds / 3600)} hour(s).`
+            : 'The AI model has reached its daily limit for everyone on this service. Use the Rules reviewer, or try again later.',
+        },
+      });
+      return;
+    }
+  }
   const jobId = uuidv4();
 
   // Create the job record in store

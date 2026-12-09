@@ -84,9 +84,9 @@
 
           <div class="options">
             <div class="field" id="token-field">
-              <label for="bearer-token">Access token</label>
+              <label for="bearer-token">Access token or API key</label>
               <div class="inline">
-                <input type="text" id="bearer-token" class="secret" autocomplete="off" spellcheck="false" data-1p-ignore data-lpignore="true" placeholder="The API bearer token" required>
+                <input type="text" id="bearer-token" class="secret" autocomplete="off" spellcheck="false" data-1p-ignore data-lpignore="true" placeholder="Your token or API key" required>
                 <button type="button" class="link-btn" id="toggle-token-visibility" aria-pressed="false">Show</button>
               </div>
               <p class="hint" id="signin-row" hidden>Or <button type="button" class="link-btn" id="signin-btn">sign in with GitHub</button>.</p>
@@ -97,6 +97,7 @@
               <p class="who">
                 <span id="account-avatar"></span>
                 <strong id="account-name"></strong>
+                <button type="button" class="link-btn" id="keys-btn">API keys</button>
                 <button type="button" class="link-btn" id="signout-btn">Sign out</button>
               </p>
             </div>
@@ -111,7 +112,7 @@
               <label class="choice">
                 <input type="radio" name="provider" value="llm">
                 <span class="choice-name">AI model</span>
-                <span class="choice-help">Reads the diff in chunks. Slower, and limited by the model host's quota.</span>
+                <span class="choice-help" id="ai-help">Reads the diff in chunks. Slower, and limited by the model host's quota.</span>
               </label>
             </fieldset>
 
@@ -125,7 +126,7 @@
               <select id="ttl" aria-describedby="ttl-help">
                 <option value="">The server's default</option>
               </select>
-              <p class="hint" id="ttl-help">After that, its link stops working and its comments are deleted.</p>
+              <p class="hint" id="ttl-help">The diff is stored on the server for this long, and anyone signed in who has the review's link can read it. Then the review and its comments are deleted.</p>
             </div>
 
             <div class="field" id="name-field">
@@ -169,6 +170,27 @@
         <div id="files"></div>
       </section>
     </main>
+
+  <dialog id="keys-dialog" aria-labelledby="keys-title">
+    <div class="dialog-head">
+      <h2 id="keys-title">API keys</h2>
+      <form method="dialog"><button class="link-btn">Close</button></form>
+    </div>
+    <p class="hint">A key reviews as you, with your own AI-model allowance. In a GitHub workflow, save it as a repository secret and use it as <code>token</code>, with <code>service-url</code> set to <code id="keys-origin"></code>.</p>
+    <ul class="keys" id="keys-list"></ul>
+    <form class="inline" id="key-form">
+      <input type="text" id="key-name" maxlength="40" autocomplete="off" aria-label="Key name" placeholder="Name, for example my-repo">
+      <button type="submit" class="btn" id="make-key-btn">Create key</button>
+    </form>
+    <div class="key-made" id="key-made" hidden>
+      <p class="hint">Copy this key now. It will not be shown again.</p>
+      <div class="inline">
+        <input type="text" id="key-token" class="mono" readonly autocomplete="off" spellcheck="false" data-1p-ignore data-lpignore="true" aria-label="The new key">
+        <button type="button" class="btn" id="copy-key-btn">Copy</button>
+      </div>
+    </div>
+    <p class="form-error" id="keys-error" role="alert" hidden></p>
+  </dialog>
   </div>
 
   <script src="app.js" type="module"></script>

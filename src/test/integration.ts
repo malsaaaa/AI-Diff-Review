@@ -57,10 +57,10 @@ async function main() {
       res.setHeader('Content-Type', 'application/json');
       if (req.url === '/login/oauth/access_token') {
         const { code } = JSON.parse(body);
-        res.end(JSON.stringify(code === 'good' || code === 'stranger' ? { access_token: `tok-${code}` } : { error: 'bad_verification_code' }));
+        res.end(JSON.stringify(['good', 'stranger', 'newbie'].includes(code) ? { access_token: `tok-${code}` } : { error: 'bad_verification_code' }));
       } else if (req.url === '/user') {
         const tok = req.headers.authorization?.replace('Bearer ', '');
-        res.end(JSON.stringify({ login: tok === 'tok-good' ? 'Octo' : 'stranger' }));
+        res.end(JSON.stringify({ login: tok === 'tok-good' ? 'Octo' : tok === 'tok-newbie' ? 'Newbie' : 'stranger' }));
       } else {
         res.statusCode = 404;
         res.end('{}');
@@ -522,6 +522,115 @@ async function main() {
       first?.kill();
       second?.kill();
       fakeRedis.close();
+    }
+
+    // 10f. A public service: anyone signs in, the AI model has a daily allowance, and people make their own API keys
+    console.log('\n--- Test 10f: Open sign-in, AI allowance and API keys ---');
+    const fakeRedis2 = await startFakeRedis();
+    const OPEN_PORT = 3004;
+    const openUrl = `http://localhost:${OPEN_PORT}`;
+    const startOpenServer = async () => {
+      const child = fork(serverPath, [], {
+        env: {
+          ...process.env,
+          PORT: String(OPEN_PORT),
+          AUTH_BEARER_TOKEN: BEARER_TOKEN,
+          GITHUB_CLIENT_ID: 'test-client',
+          GITHUB_CLIENT_SECRET: 'test-secret',
+          SESSION_SECRET: 'test-session-secret',
+          GITHUB_ALLOWED_USERS: '*',
+          AI_MODEL_USERS: 'octo',
+          AI_MODEL_DAILY_LIMIT: '1',
+          AI_MODEL_DAILY_TOTAL: '2',
+          LLM_API_KEY: '', // no real model calls: the reviews fail after they are accepted, which is all this test needs
+          GITHUB_WEB_BASE: `http://localhost:${FAKE_GITHUB_PORT}`,
+          GITHUB_API_BASE: `http://localhost:${FAKE_GITHUB_PORT}`,
+          UPSTASH_REDIS_REST_URL: fakeRedis2.url,
+          UPSTASH_REDIS_REST_TOKEN: FAKE_REDIS_TOKEN,
+        },
+        silent: true,
+      });
+      for (let i = 0; i < 40; i++) {
+        try {
+          if ((await fetch(`${openUrl}/health`)).ok) return child;
+        } catch {}
+        await new Promise((r) => setTimeout(r, 250));
+      }
+      child.kill();
+      throw new Error('The open-sign-in server did not start');
+    };
+    const signInAs = async (code: string) => {
+      const start = await fetch(`${openUrl}/auth/github`, { redirect: 'manual' });
+      const state = new URL(start.headers.get('location') ?? '').searchParams.get('state');
+      const stateCookie = start.headers.getSetCookie().map((c) => c.split(';')[0]).find((c) => c.startsWith('oauth_state=')) ?? '';
+      const done = await fetch(`${openUrl}/auth/github/callback?code=${code}&state=${state}`, { redirect: 'manual', headers: { Cookie: stateCookie } });
+      return done.headers.getSetCookie().map((c) => c.split(';')[0]).find((c) => c.startsWith('session=')) ?? '';
+    };
+    const as = (cookie: string, url: string, init: RequestInit = {}) =>
+      fetch(`${openUrl}${url}`, { ...init, headers: { 'Content-Type': 'application/json', Cookie: cookie, ...(init.headers as object) } });
+    const withKey = (token: string, url: string, init: RequestInit = {}) =>
+      fetch(`${openUrl}${url}`, { ...init, headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}`, ...(init.headers as object) } });
+    const submit = (diff: string, provider: string) => JSON.stringify({ diff, options: { provider } });
+
+    let openServer: ChildProcess | undefined;
+    try {
+      openServer = await startOpenServer();
+
+      const newbie = await signInAs('newbie');
+      const octo = await signInAs('good');
+      if (!newbie || !octo) throw new Error('With "*" any GitHub user must be able to sign in');
+      const meNew = await (await as(newbie, '/auth/me')).json();
+      if (meNew.open !== true || meNew.user !== 'Newbie' || meNew.ai?.unlimited !== false || meNew.ai?.limit !== 1 || meNew.ai?.remaining !== 1) throw new Error(`Unexpected /auth/me for a new person: ${JSON.stringify(meNew)}`);
+      if ((await (await as(octo, '/auth/me')).json()).ai?.unlimited !== true) throw new Error('A person in AI_MODEL_USERS must be unlimited');
+
+      // The AI model: one review a day for a new person, none of it counted for Rules, unlimited for a trusted person.
+      const first = await as(newbie, '/v1/reviews', { method: 'POST', body: submit(SAMPLE_DIFF, 'llm') });
+      if (first.status !== 202) throw new Error(`The first AI review should be accepted, got ${first.status}`);
+      const second = await as(newbie, '/v1/reviews', { method: 'POST', body: submit(SAMPLE_DIFF, 'llm') });
+      const secondBody = await second.json();
+      if (second.status !== 429 || secondBody.error?.code !== 'ai_quota' || !second.headers.get('retry-after')) throw new Error(`The second AI review should hit the allowance: ${second.status} ${JSON.stringify(secondBody)}`);
+      if ((await as(newbie, '/v1/reviews', { method: 'POST', body: submit(SAMPLE_DIFF, 'mock') })).status !== 202) throw new Error('The Rules reviewer must stay open when the AI allowance is used up');
+      if ((await (await as(newbie, '/auth/me')).json()).ai.remaining !== 0) throw new Error('The allowance should show 0 left');
+      for (let i = 0; i < 3; i++) {
+        const r = await as(octo, '/v1/reviews', { method: 'POST', body: submit(SAMPLE_DIFF, 'llm') });
+        if (r.status !== 202) throw new Error(`A trusted person must not be limited, got ${r.status}`);
+      }
+      const admin = await withKey(BEARER_TOKEN, '/v1/reviews', { method: 'POST', body: submit(SAMPLE_DIFF, 'llm') });
+      if (admin.status !== 202) throw new Error('The admin token must not be limited');
+
+      // API keys.
+      if ((await withKey(BEARER_TOKEN, '/account/keys')).status !== 401) throw new Error('The admin token must not manage keys');
+      if ((await fetch(`${openUrl}/account/keys`)).status !== 401) throw new Error('Managing keys needs a session');
+      if ((await as(newbie, '/account/keys', { method: 'POST', headers: { Origin: 'https://evil.example' }, body: '{}' })).status !== 401) throw new Error('A key must not be made from another site');
+      const made = await (await as(newbie, '/account/keys', { method: 'POST', body: JSON.stringify({ name: 'my-repo' }) })).json();
+      if (!/^dr_[\w-]{32}$/.test(made.token ?? '') || made.name !== 'my-repo' || made.prefix !== made.token.slice(0, 8)) throw new Error(`Unexpected new key: ${JSON.stringify(made)}`);
+      const listed = await (await as(newbie, '/account/keys')).json();
+      if (listed.keys.length !== 1 || JSON.stringify(listed).includes(made.token) || 'token' in listed.keys[0] || 'hash' in listed.keys[0]) throw new Error(`The key list must never reveal the key: ${JSON.stringify(listed)}`);
+      if ((await (await as(octo, '/account/keys')).json()).keys.length !== 0) throw new Error('People must only see their own keys');
+
+      const viaKey = await withKey(made.token, '/v1/reviews', { method: 'POST', body: submit(SAMPLE_DIFF, 'mock') });
+      if (viaKey.status !== 202) throw new Error(`A key should start a review, got ${viaKey.status}`);
+      const viaKeyAi = await withKey(made.token, '/v1/reviews', { method: 'POST', body: submit(SAMPLE_DIFF, 'llm') });
+      if (viaKeyAi.status !== 429) throw new Error(`A key shares its owner's AI allowance, got ${viaKeyAi.status}`);
+      if ((await withKey(made.token, '/account/keys')).status !== 401) throw new Error('A key must not make more keys');
+      if ((await withKey(`dr_${'z'.repeat(32)}`, '/v1/reviews', { method: 'POST', body: submit(SAMPLE_DIFF, 'mock') })).status !== 401) throw new Error('A made-up key must be refused');
+
+      for (let i = 0; i < 4; i++) await as(newbie, '/account/keys', { method: 'POST', body: JSON.stringify({ name: `k${i}` }) });
+      if ((await as(newbie, '/account/keys', { method: 'POST', body: '{}' })).status !== 409) throw new Error('A sixth key must be refused');
+
+      // Keys are kept in the store, so they survive a restart, and revoking one stops it at once.
+      await new Promise((r) => setTimeout(r, 1000));
+      openServer.kill();
+      openServer = await startOpenServer();
+      const afterRestart = await withKey(made.token, '/v1/reviews', { method: 'POST', body: submit(SAMPLE_DIFF, 'mock') });
+      if (afterRestart.status !== 202) throw new Error(`A key must still work after a restart, got ${afterRestart.status}`);
+      if ((await as(octo, `/account/keys/${made.id}`, { method: 'DELETE' })).status !== 404) throw new Error("Nobody may revoke someone else's key");
+      if ((await as(newbie, `/account/keys/${made.id}`, { method: 'DELETE' })).status !== 204) throw new Error('A person must be able to revoke their own key');
+      if ((await withKey(made.token, '/v1/reviews', { method: 'POST', body: submit(SAMPLE_DIFF, 'mock') })).status !== 401) throw new Error('A revoked key must stop working');
+      console.log('✅ Open sign-in, the AI allowance and API keys work');
+    } finally {
+      openServer?.kill();
+      fakeRedis2.close();
     }
 
     // 11. LLM Graceful Degradation check

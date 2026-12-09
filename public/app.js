@@ -115,12 +115,30 @@ const AUTH_ERRORS = {
   failed: 'Signing in with GitHub failed. Try again.',
 };
 
+// The AI model has a small daily allowance for people who are not trusted; say how much is left, and stop offering it at zero.
+function applyAi(ai) {
+  const radio = document.querySelector('input[name="provider"][value="llm"]');
+  const limited = ai && !ai.unlimited;
+  $('ai-help').textContent = limited
+    ? `${ai.remaining} of ${ai.limit} AI-model reviews left today. Slower than Rules.`
+    : "Reads the diff in chunks. Slower, and limited by the model host's quota.";
+  radio.disabled = Boolean(limited && ai.remaining === 0);
+  if (radio.disabled && radio.checked) document.querySelector('input[name="provider"][value="mock"]').checked = true;
+}
+
+async function refreshAi() {
+  try {
+    applyAi((await (await fetch('/auth/me')).json()).ai);
+  } catch { /* the count is only a hint */ }
+}
+
 async function loadAccount() {
   try {
     const res = await fetch('/auth/me');
-    const { enabled, user } = await res.json();
+    const { enabled, user, ai } = await res.json();
     signedInAs = user || '';
     $('signin-row').hidden = !enabled || Boolean(user);
+    applyAi(user ? ai : undefined);
   } catch {
     signedInAs = '';
   }
@@ -137,6 +155,69 @@ async function loadAccount() {
 
 const isNarrow = () => innerWidth < 900;
 const effectiveView = () => (isNarrow() ? 'unified' : view);
+
+// ---------- API keys ----------
+
+const keysError = (message) => {
+  $('keys-error').textContent = message;
+  $('keys-error').hidden = !message;
+};
+
+async function keysRequest(path, init) {
+  const res = await fetch(path, init);
+  if (res.status === 204) return {};
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error?.message || `The request failed (${res.status}).`);
+  return data;
+}
+
+function renderKeys(keys) {
+  const date = (t) => new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+  $('keys-list').replaceChildren(...(keys.length
+    ? keys.map((k) => h('li', { class: 'key-row' },
+        h('span', { class: 'key-name' }, k.name),
+        h('code', {}, `${k.prefix}…`),
+        h('span', { class: 'key-date' }, date(k.createdAt)),
+        h('button', { type: 'button', class: 'link-btn', 'aria-label': `Revoke ${k.name}`, onclick: () => revokeKey(k) }, 'Revoke')))
+    : [h('li', { class: 'hint' }, 'No keys yet.')]));
+}
+
+async function loadKeys() {
+  renderKeys((await keysRequest('/account/keys')).keys);
+}
+
+async function openKeys() {
+  keysError('');
+  $('key-made').hidden = true;
+  $('keys-origin').textContent = location.origin;
+  $('keys-dialog').showModal();
+  try { await loadKeys(); } catch (err) { keysError(err.message); }
+}
+
+async function makeKey(e) {
+  e.preventDefault();
+  keysError('');
+  try {
+    const made = await keysRequest('/account/keys', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: $('key-name').value }) });
+    $('key-token').value = made.token;
+    $('key-made').hidden = false;
+    $('key-name').value = '';
+    await loadKeys();
+  } catch (err) {
+    keysError(err.message);
+  }
+}
+
+async function revokeKey(k) {
+  if (!confirm(`Revoke "${k.name}"? Anything that uses it stops working.`)) return;
+  keysError('');
+  try {
+    await keysRequest(`/account/keys/${encodeURIComponent(k.id)}`, { method: 'DELETE' });
+    await loadKeys();
+  } catch (err) {
+    keysError(err.message);
+  }
+}
 
 // ---------- startup ----------
 
@@ -179,6 +260,14 @@ async function init() {
   $('clear-diff-btn').addEventListener('click', () => {
     $('diff-input').value = '';
     $('diff-input').focus();
+  });
+  $('keys-btn').addEventListener('click', openKeys);
+  $('key-form').addEventListener('submit', makeKey);
+  $('copy-key-btn').addEventListener('click', async () => {
+    const field = $('key-token');
+    field.select();
+    try { await navigator.clipboard.writeText(field.value); $('copy-key-btn').textContent = 'Copied'; } catch { $('copy-key-btn').textContent = 'Press Ctrl+C'; }
+    setTimeout(() => { $('copy-key-btn').textContent = 'Copy'; }, 2000);
   });
   $('edit-diff-btn').addEventListener('click', () => {
     setHash('');
@@ -476,6 +565,7 @@ async function handleSubmit(e) {
     showDiff(diff);
     setState(data.status, stateText(data.status));
     await streamJob(data.jobId);
+    refreshAi();
   } catch (err) {
     fail(`The request failed: ${err.message}`);
   }

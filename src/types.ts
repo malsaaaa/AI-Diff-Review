@@ -70,3 +70,15 @@ export interface IdempotencyRecord {
   jobId: string;
   bodyHash: string;
 }
+
+/** A personal API key. Only a hash of the key is stored, so it can be shown once and never read back. */
+export interface ApiKey {
+  id: string;
+  /** GitHub username of the owner, lower case. */
+  login: string;
+  name: string;
+  /** The first characters of the key, so the owner can tell their keys apart. */
+  prefix: string;
+  hash: string;
+  createdAt: number;
+}

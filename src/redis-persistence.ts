@@ -1,11 +1,12 @@
-import { Job, IdempotencyRecord } from './types.js';
+import { Job, IdempotencyRecord, ApiKey } from './types.js';
 
 // Keeps the store in an Upstash Redis database (over its REST API, so no extra dependency) instead of a file on disk.
 // Free hosts such as Render wipe the disk on every deploy; an outside database survives that.
-// Layout: one hash of jobs and one hash of idempotency keys, each value a JSON string.
+// Layout: one hash each of jobs, idempotency keys and API keys, each value a JSON string.
 
 const JOBS = 'diffreview:jobs';
 const IDEM = 'diffreview:idem';
+const KEYS = 'diffreview:keys';
 const MAX_BATCH_BYTES = 4 * 1024 * 1024; // Upstash accepts about 10 MB per request
 const MAX_VALUE_BYTES = 8 * 1024 * 1024;
 
@@ -14,6 +15,8 @@ export interface Changes {
   delJobs: string[];
   putIdem: [string, IdempotencyRecord][];
   delIdem: string[];
+  putKeys?: ApiKey[];
+  delKeys?: string[];
 }
 
 type Command = string[];
@@ -58,9 +61,9 @@ export class RedisPersistence {
     return answers.map((a) => a.result);
   }
 
-  async load(): Promise<{ jobs: Record<string, Job>; idempotencyKeys: Record<string, IdempotencyRecord> }> {
-    const [jobs, idem] = await this.pipeline([['HGETALL', JOBS], ['HGETALL', IDEM]]);
-    return { jobs: parseHash<Job>(jobs), idempotencyKeys: parseHash<IdempotencyRecord>(idem) };
+  async load(): Promise<{ jobs: Record<string, Job>; idempotencyKeys: Record<string, IdempotencyRecord>; apiKeys: Record<string, ApiKey> }> {
+    const [jobs, idem, keys] = await this.pipeline([['HGETALL', JOBS], ['HGETALL', IDEM], ['HGETALL', KEYS]]);
+    return { jobs: parseHash<Job>(jobs), idempotencyKeys: parseHash<IdempotencyRecord>(idem), apiKeys: parseHash<ApiKey>(keys) };
   }
 
   /** Throws if any batch fails, so the caller can try the whole change again (writes are safe to repeat). */
@@ -93,8 +96,10 @@ export class RedisPersistence {
 
     puts(JOBS, changes.putJobs.map((j) => [j.jobId, j]));
     puts(IDEM, changes.putIdem);
+    puts(KEYS, (changes.putKeys ?? []).map((k) => [k.id, k]));
     dels(JOBS, changes.delJobs);
     dels(IDEM, changes.delIdem);
+    dels(KEYS, changes.delKeys ?? []);
 
     // One request per command keeps every request under the size limit; HSET batches are already size-capped.
     for (const command of commands) await this.pipeline([command]);

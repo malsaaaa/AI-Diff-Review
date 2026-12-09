@@ -29,7 +29,7 @@ test('jobs and idempotency keys are written, read back, replaced and deleted', a
   const fake = await startFakeRedis();
   try {
     const db = new RedisPersistence(fake.url, FAKE_REDIS_TOKEN);
-    assert.deepEqual(await db.load(), { jobs: {}, idempotencyKeys: {} });
+    assert.deepEqual(await db.load(), { jobs: {}, idempotencyKeys: {}, apiKeys: {} });
 
     await db.write({ ...empty, putJobs: [job('a'), job('b')], putIdem: [['key-1', { jobId: 'a', bodyHash: 'h' }]] });
     const loaded = await db.load();
@@ -70,6 +70,20 @@ test('many jobs are sent in size-limited batches', async () => {
     const sets = fake.requests.flat().filter(([name]) => name === 'HSET');
     assert.ok(sets.length >= 2, 'four 1.5 MB jobs must not go in a single request');
     assert.equal(Object.keys((await db.load()).jobs).length, 4);
+  } finally {
+    fake.close();
+  }
+});
+
+test('API keys are written, read back and deleted like jobs', async () => {
+  const fake = await startFakeRedis();
+  try {
+    const db = new RedisPersistence(fake.url, FAKE_REDIS_TOKEN);
+    const key = { id: 'k1', login: 'octo', name: 'ci', prefix: 'dr_abcde', hash: 'h'.repeat(64), createdAt: 5 };
+    await db.write({ ...empty, putKeys: [key, { ...key, id: 'k2', name: 'other' }] });
+    assert.deepEqual((await db.load()).apiKeys.k1, key);
+    await db.write({ ...empty, delKeys: ['k1'] });
+    assert.deepEqual(Object.keys((await db.load()).apiKeys), ['k2']);
   } finally {
     fake.close();
   }

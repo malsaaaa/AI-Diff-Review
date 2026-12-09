@@ -1,8 +1,9 @@
 import crypto from 'node:crypto';
 import { Router, Request, Response } from 'express';
+import { mayUseService, openSignIn, aiQuota } from './access.js';
 
 // Sign in with GitHub. It is off unless GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET and SESSION_SECRET are set.
-// Only usernames in GITHUB_ALLOWED_USERS may sign in. The session is a signed cookie, so a restart does not log anyone out,
+// Only usernames in GITHUB_ALLOWED_USERS may sign in (or everyone, when it is "*"). The session is a signed cookie, so a restart does not log anyone out,
 // and GitHub's own access token is thrown away right after the username is read.
 
 // Read lazily: index.ts loads .env after the imports have run.
@@ -10,7 +11,6 @@ const config = () => ({
   id: process.env.GITHUB_CLIENT_ID,
   secret: process.env.GITHUB_CLIENT_SECRET,
   sessionSecret: process.env.SESSION_SECRET,
-  allowed: new Set((process.env.GITHUB_ALLOWED_USERS ?? '').split(',').map((u) => u.trim().toLowerCase()).filter(Boolean)),
   web: process.env.GITHUB_WEB_BASE || 'https://github.com',
   api: process.env.GITHUB_API_BASE || 'https://api.github.com',
 });
@@ -38,7 +38,7 @@ function setCookie(req: Request, res: Response, name: string, value: string, max
   res.append('Set-Cookie', `${name}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSeconds}${req.secure ? '; Secure' : ''}`);
 }
 
-/** The signed-in GitHub username, or undefined when there is no valid session cookie. */
+/** The signed-in GitHub username, or undefined when there is no valid session cookie or the person is no longer allowed. */
 export function getSessionLogin(req: Request): string | undefined {
   const { sessionSecret } = config();
   const value = cookiesOf(req).session;
@@ -47,7 +47,7 @@ export function getSessionLogin(req: Request): string | undefined {
   if (dot < 1 || !same(value.slice(dot + 1), sign(value.slice(0, dot), sessionSecret))) return undefined;
   try {
     const { login, exp } = JSON.parse(Buffer.from(value.slice(0, dot), 'base64url').toString('utf-8'));
-    return typeof login === 'string' && typeof exp === 'number' && exp > Date.now() ? login : undefined;
+    return typeof login === 'string' && typeof exp === 'number' && exp > Date.now() && mayUseService(login) ? login : undefined;
   } catch {
     return undefined;
   }
@@ -68,7 +68,8 @@ export function isSameOrigin(req: Request): boolean {
 export const authRouter = Router();
 
 authRouter.get('/auth/me', (req: Request, res: Response) => {
-  res.json({ enabled: authEnabled(), user: authEnabled() ? (getSessionLogin(req) ?? null) : null });
+  const user = authEnabled() ? (getSessionLogin(req) ?? null) : null;
+  res.json({ enabled: authEnabled(), open: openSignIn(), user, ...(user && { ai: aiQuota.status(user) }) });
 });
 
 authRouter.get('/auth/github', (req: Request, res: Response) => {
@@ -125,7 +126,7 @@ authRouter.get('/auth/github/callback', async (req: Request, res: Response) => {
   }
 
   if (!login) return finish('failed');
-  if (!c.allowed.has(login.toLowerCase())) return finish('not_allowed');
+  if (!mayUseService(login)) return finish('not_allowed');
 
   const payload = Buffer.from(JSON.stringify({ login, exp: Date.now() + SESSION_MS })).toString('base64url');
   setCookie(req, res, 'session', `${payload}.${sign(payload, c.sessionSecret!)}`, SESSION_MS / 1000);

@@ -5,7 +5,8 @@ import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { jobTtlMs } from './config.js';
 import { RedisPersistence, Changes } from './redis-persistence.js';
-import { Job, IdempotencyRecord, Finding, ReviewOptions, JobUsage, SSEEvent, ReviewComment } from './types.js';
+import { hashKey, newKey } from './api-keys.js';
+import { Job, IdempotencyRecord, Finding, ReviewOptions, JobUsage, SSEEvent, ReviewComment, ApiKey } from './types.js';
 
 export function getRequestHash(diff: string, options: ReviewOptions): string {
   const { ttlHours, ...sameResult } = options; // how long a review is kept does not change what it finds, so it must not split the cache
@@ -16,6 +17,8 @@ export function getRequestHash(diff: string, options: ReviewOptions): string {
 export class DataStore extends EventEmitter {
   private jobs = new Map<string, Job>();
   private idempotencyKeys = new Map<string, IdempotencyRecord>();
+  private apiKeys = new Map<string, ApiKey>(); // id -> key
+  private keyIdByHash = new Map<string, string>();
   private filePath: string;
   // With UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN set, jobs live in Redis (they survive a redeploy); otherwise in a file.
   private redis = RedisPersistence.fromEnv();
@@ -27,6 +30,9 @@ export class DataStore extends EventEmitter {
   private deletedJobs = new Set<string>();
   private dirtyIdem = new Set<string>();
   private deletedIdem = new Set<string>();
+  private dirtyKeys = new Set<string>();
+  private deletedKeys = new Set<string>();
+  private pending = () => [this.dirtyJobs, this.deletedJobs, this.dirtyIdem, this.deletedIdem, this.dirtyKeys, this.deletedKeys];
 
   constructor() {
     super();
@@ -52,7 +58,7 @@ export class DataStore extends EventEmitter {
     }
   }
 
-  private adopt(data: { jobs?: Record<string, Job>; idempotencyKeys?: Record<string, IdempotencyRecord> }) {
+  private adopt(data: { jobs?: Record<string, Job>; idempotencyKeys?: Record<string, IdempotencyRecord>; apiKeys?: Record<string, ApiKey> }) {
     for (const [key, job] of Object.entries(data.jobs ?? {})) {
       // A job that was queued/running when the process died will never finish: fail it so clients stop polling.
       if (job.status === 'queued' || job.status === 'running') {
@@ -70,6 +76,7 @@ export class DataStore extends EventEmitter {
       if (job.status === 'done') this.indexJob(job);
     }
     for (const [key, record] of Object.entries(data.idempotencyKeys ?? {})) this.idempotencyKeys.set(key, record);
+    for (const key of Object.values(data.apiKeys ?? {})) this.rememberKey(key);
     if (this.dirtyJobs.size) this.save();
   }
 
@@ -87,6 +94,7 @@ export class DataStore extends EventEmitter {
     return JSON.stringify({
       jobs: Object.fromEntries(this.jobs.entries()),
       idempotencyKeys: Object.fromEntries(this.idempotencyKeys.entries()),
+      apiKeys: Object.fromEntries(this.apiKeys.entries()),
     });
   }
 
@@ -119,7 +127,7 @@ export class DataStore extends EventEmitter {
     if (!this.redis) {
       // Write directly to file to prevent EPERM locks on Windows rename
       await fs.promises.writeFile(this.filePath, this.snapshot(), 'utf-8');
-      for (const s of [this.dirtyJobs, this.deletedJobs, this.dirtyIdem, this.deletedIdem]) s.clear(); // only Redis needs them
+      for (const s of this.pending()) s.clear(); // only Redis needs them
       return;
     }
     const changes: Changes = {
@@ -130,17 +138,16 @@ export class DataStore extends EventEmitter {
         return record ? [[key, record] as [string, IdempotencyRecord]] : [];
       }),
       delIdem: [...this.deletedIdem],
+      putKeys: [...this.dirtyKeys].flatMap((id) => this.apiKeys.get(id) ?? []),
+      delKeys: [...this.deletedKeys],
     };
-    const [jobs, deletedJobs, idem, deletedIdem] = [this.dirtyJobs, this.deletedJobs, this.dirtyIdem, this.deletedIdem].map((s) => [...s]);
-    for (const s of [this.dirtyJobs, this.deletedJobs, this.dirtyIdem, this.deletedIdem]) s.clear();
+    const taken = this.pending().map((s) => [...s]);
+    for (const s of this.pending()) s.clear();
     try {
       await this.redis.write(changes);
     } catch (e) {
       // Keep the changes for the next attempt, and make sure there is one.
-      jobs.forEach((x) => this.dirtyJobs.add(x));
-      deletedJobs.forEach((x) => this.deletedJobs.add(x));
-      idem.forEach((x) => this.dirtyIdem.add(x));
-      deletedIdem.forEach((x) => this.deletedIdem.add(x));
+      this.pending().forEach((s, i) => taken[i].forEach((x) => s.add(x)));
       setTimeout(() => this.save(), 5000).unref();
       throw e;
     }
@@ -279,6 +286,49 @@ export class DataStore extends EventEmitter {
     this.dirtyIdem.add(key);
     this.deletedIdem.delete(key);
     this.save();
+  }
+
+  public static readonly MAX_KEYS_PER_USER = 5;
+
+  private rememberKey(key: ApiKey) {
+    this.apiKeys.set(key.id, key);
+    this.keyIdByHash.set(key.hash, key.id);
+  }
+
+  /** Makes a key for a person. Returns undefined when they already have MAX_KEYS_PER_USER. The token is only ever returned here. */
+  public createApiKey(login: string, name: string): { key: ApiKey; token: string } | undefined {
+    const owner = login.toLowerCase();
+    if (this.listApiKeys(owner).length >= DataStore.MAX_KEYS_PER_USER) return undefined;
+    const { token, hash, prefix } = newKey();
+    const key: ApiKey = { id: crypto.randomUUID(), login: owner, name, prefix, hash, createdAt: Date.now() };
+    this.rememberKey(key);
+    this.dirtyKeys.add(key.id);
+    this.deletedKeys.delete(key.id);
+    this.save();
+    return { key, token };
+  }
+
+  public listApiKeys(login: string): ApiKey[] {
+    const owner = login.toLowerCase();
+    return [...this.apiKeys.values()].filter((k) => k.login === owner).sort((a, b) => a.createdAt - b.createdAt);
+  }
+
+  /** Revokes one of a person's own keys. Returns false when there is no such key of theirs. */
+  public deleteApiKey(login: string, id: string): boolean {
+    const key = this.apiKeys.get(id);
+    if (!key || key.login !== login.toLowerCase()) return false;
+    this.apiKeys.delete(id);
+    this.keyIdByHash.delete(key.hash);
+    this.dirtyKeys.delete(id);
+    this.deletedKeys.add(id);
+    this.save();
+    return true;
+  }
+
+  /** The key a token belongs to, if any. */
+  public findApiKey(token: string): ApiKey | undefined {
+    const id = this.keyIdByHash.get(hashKey(token));
+    return id ? this.apiKeys.get(id) : undefined;
   }
 
   public findCompletedCache(diff: string, options: ReviewOptions): Job | undefined {
