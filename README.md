@@ -126,11 +126,15 @@ A finding looks like this:
   "category": "security",
   "title": "eval usage",
   "evidence": "eval(x);",
-  "suggestion": "Remove eval. Parse data with JSON.parse, or call the function you need directly."
+  "suggestion": "Remove eval. Parse data with JSON.parse, or call the function you need directly.",
+  "suggestedCode": "const data = JSON.parse(input);"
 }
 ```
 
-`suggestion` says how to fix the problem. The Rules reviewer always includes it. The AI model reviewer includes one when the model has a concrete fix, written for that code and capped at 300 characters, so treat it as advice to check, not a patch to apply. It appears in the dashboard, in SARIF and in the GitHub Action comments.
+`suggestion` says how to fix the problem, and `suggestedCode` shows it in code. Both appear in the dashboard, in SARIF and in the GitHub Action comments.
+
+- **Rules reviewer:** always gives a suggestion. The code is a generic example of the safe pattern, not a patch for your exact line, and is left out for `TODO` markers and prompt injection.
+- **AI model reviewer:** the model writes both for the offending line when it can. The text is capped at 300 characters and the code at 6 lines. Treat them as advice to check, not a patch to apply.
 
 A job's `status` goes `queued`, `running`, then `done` or `failed`. `usage` reports `inputBytes`, `chunks` and `cacheHit`.
 

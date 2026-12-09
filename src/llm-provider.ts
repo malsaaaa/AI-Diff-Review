@@ -32,6 +32,21 @@ export function validateFindings(findings: Finding[], diffText: string): Finding
 }
 
 /**
+ * Model-written code is shown to people, so keep it small and plain: drop markdown fences the model adds
+ * despite being told not to, keep line breaks, and cap it at 6 lines and 600 characters.
+ */
+export function cleanCode(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  const lines = value
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .filter((l) => !/^\s*```/.test(l));
+  while (lines.length && !lines[0].trim()) lines.shift();
+  while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+  return lines.slice(0, 6).join('\n').replace(/\s+$/, '').slice(0, 600);
+}
+
+/**
  * Reviews a diff with any OpenAI-compatible chat completions API. Configure it with:
  *   LLM_API_KEY   (required)
  *   LLM_BASE_URL  (default https://api.groq.com/openai/v1)
@@ -73,13 +88,14 @@ Severity guide:
 Start the ruleId with the prefix for its category: LLM-SEC- (security), LLM-BUG- (correctness), LLM-PERF- (performance) or LLM-STYLE- (style), then a number.
 
 Reply with one JSON object and nothing else, in exactly this shape:
-{"findings":[{"ruleId":"LLM-SEC-001","path":"src/a.ts","line":2,"severity":"high","category":"security","title":"short title","evidence":"+the offending line","suggestion":"how to fix it"}]}
+{"findings":[{"ruleId":"LLM-SEC-001","path":"src/a.ts","line":2,"severity":"high","category":"security","title":"short title","evidence":"+the offending line","suggestion":"how to fix it","suggestedCode":"the fixed code"}]}
 - "ruleId": a machine-readable ID such as LLM-SEC-001 (see the prefixes above).
 - "severity": one of critical, high, medium, low.
 - "category": one of security, correctness, performance, style.
 - "path": the file path from the diff. "line": the line number in the NEW file (an integer).
 - "evidence": the offending added line verbatim, including the leading "+".
 - "suggestion": how to fix it in this code, in one or two plain sentences under 200 characters. No code fences. Leave it out if you have no concrete fix.
+- "suggestedCode": the corrected code that should replace the offending line, in the same language and style, at most 6 lines. Code only: no explanation, no markdown fences. Leave it out if you cannot write it from the diff alone.
 Each finding must point at an actual added line. Report at most ${maxFindings} findings, the most important first. Use {"findings":[]} when there is nothing to report.
 `;
 
@@ -155,6 +171,7 @@ Each finding must point at an actual added line. Report at most ${maxFindings} f
       const ruleId = typeof f.ruleId === 'string' ? f.ruleId : 'LLM-REVIEW';
       // Model output: one line of text, capped, so it cannot bloat a response or a PR comment.
       const suggestion = typeof f.suggestion === 'string' ? f.suggestion.replace(/\s+/g, ' ').trim().slice(0, 300) : '';
+      const suggestedCode = cleanCode(f.suggestedCode);
 
       return {
         id: `${ruleId}:${path}:${line}`,
@@ -166,6 +183,7 @@ Each finding must point at an actual added line. Report at most ${maxFindings} f
         title: typeof f.title === 'string' ? f.title : 'AI Review Finding',
         evidence: typeof f.evidence === 'string' ? f.evidence : '',
         ...(suggestion && { suggestion }),
+        ...(suggestedCode && { suggestedCode }),
       };
     });
 

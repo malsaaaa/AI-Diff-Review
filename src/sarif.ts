@@ -23,7 +23,12 @@ export function toSarif(findings: Finding[]) {
             rules: [...rules.values()].map((f) => ({
               id: f.ruleId,
               shortDescription: { text: f.title },
-              ...(f.suggestion && { help: { text: f.suggestion } }),
+              ...(f.suggestion && {
+                help: {
+                  text: f.suggestion,
+                  ...(f.suggestedCode && { markdown: `${f.suggestion}\n\n\`\`\`\n${f.suggestedCode}\n\`\`\`` }),
+                },
+              }),
               properties: { category: f.category, severity: f.severity },
             })),
           },

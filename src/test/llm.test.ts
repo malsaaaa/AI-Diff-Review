@@ -82,6 +82,33 @@ test('caps a long suggestion and leaves the field out when it is missing, empty 
   for (const id of ['LLM-SQL-001', 'LLM-SEC-002', 'LLM-SEC-003']) assert.equal('suggestion' in by(id), false, id);
 });
 
+test('asks for suggested code and keeps it, with line breaks, when the model gives some', async () => {
+  stubFetch(async () => ok([finding({ suggestedCode: 'const data = JSON.parse(a);\nuse(data);' })]));
+  const [f] = await runLlmRules(DIFF);
+  assert.match(JSON.parse(String(calls[0].init.body)).messages[0].content, /"suggestedCode"/);
+  assert.equal(f.suggestedCode, 'const data = JSON.parse(a);\nuse(data);');
+});
+
+test('strips markdown fences from suggested code and caps it at 6 lines', async () => {
+  const many = Array.from({ length: 10 }, (_, i) => `line${i}();`).join('\n');
+  stubFetch(async () => ok([
+    finding({ suggestedCode: '```ts\nfixed(a);\n```' }),
+    finding({ ruleId: 'LLM-SQL-001', line: 3, evidence: '+const q = "SELECT * FROM t WHERE id=" + id;', suggestedCode: many }),
+  ]));
+  const out = await runLlmRules(DIFF);
+  assert.equal(out.find((f) => f.ruleId === 'LLM-SEC-001')!.suggestedCode, 'fixed(a);');
+  assert.equal(out.find((f) => f.ruleId === 'LLM-SQL-001')!.suggestedCode, many.split('\n').slice(0, 6).join('\n'));
+});
+
+test('leaves suggested code out when it is missing, blank or not text', async () => {
+  stubFetch(async () => ok([
+    finding({ suggestedCode: '  \n  ' }),
+    finding({ ruleId: 'LLM-SEC-002', suggestedCode: 42 }),
+    finding({ ruleId: 'LLM-SEC-003' }),
+  ]));
+  for (const f of await runLlmRules(DIFF)) assert.equal('suggestedCode' in f, false, f.ruleId);
+});
+
 test('honors LLM_BASE_URL and LLM_MODEL', async () => {
   process.env.LLM_BASE_URL = 'https://api.example.com/v1/';
   process.env.LLM_MODEL = 'some-model';

@@ -7,6 +7,8 @@ interface Rule {
   category: Category;
   title: string;
   suggestion: string;
+  /** A generic example of the safe pattern. Left out where code would not help (TODO markers, prompt injection). */
+  example?: string;
   // Trigger function: returns true if the added line triggers the rule
   trigger: (line: ParsedAddedLine, file: ReconstructedFile) => boolean;
 }
@@ -120,6 +122,7 @@ const RULES: Rule[] = [
     category: 'security',
     title: 'eval usage',
     suggestion: 'Remove eval. Parse data with JSON.parse, or call the function you need directly.',
+    example: 'const data = JSON.parse(input);',
     trigger: (line) => /\beval\s*\(/.test(stripComments(line.content)),
   },
   {
@@ -128,6 +131,7 @@ const RULES: Rule[] = [
     category: 'security',
     title: 'hardcoded credential',
     suggestion: 'Read the secret from an environment variable or a secret manager, and rotate the exposed key.',
+    example: 'const apiKey = process.env.API_KEY;',
     trigger: (line) => {
       const regex = /(api[_-]?key|secret|token)\s*[:=]\s*['"][A-Za-z0-9_\-]{16,}['"]/i;
       return regex.test(line.content);
@@ -139,6 +143,7 @@ const RULES: Rule[] = [
     category: 'security',
     title: 'SQL string concatenation',
     suggestion: 'Use a parameterized query: pass the value as a bind parameter instead of joining it into the SQL text.',
+    example: 'db.query("SELECT * FROM users WHERE id = $1", [id]);',
     trigger: (line) => hasSqlConcatenation(stripComments(line.content)),
   },
   {
@@ -147,6 +152,7 @@ const RULES: Rule[] = [
     category: 'correctness',
     title: 'swallowed exception',
     suggestion: 'Handle the error, or log it and rethrow. If ignoring it is intended, add a comment that says why.',
+    example: 'try {\n  run();\n} catch (err) {\n  logger.error(err);\n  throw err;\n}',
     trigger: (line, file) => isEmptyCatchBlock(file, line.line),
   },
   {
@@ -155,6 +161,7 @@ const RULES: Rule[] = [
     category: 'correctness',
     title: 'loose null comparison',
     suggestion: 'Use === null or === undefined, whichever you mean. == null matches both.',
+    example: 'if (value === null || value === undefined) {\n  // handle the missing value\n}',
     trigger: (line) => {
       const regex = /(?<![=!])(==|!=)(?!=)\s*null/;
       return regex.test(stripComments(line.content));
@@ -166,6 +173,7 @@ const RULES: Rule[] = [
     category: 'performance',
     title: 'deep-clone via JSON',
     suggestion: 'Use structuredClone(value). It keeps dates and is faster.',
+    example: 'const copy = structuredClone(original);',
     trigger: (line) => stripComments(line.content).includes('JSON.parse(JSON.stringify('),
   },
   {
@@ -174,6 +182,7 @@ const RULES: Rule[] = [
     category: 'style',
     title: 'console.log left in',
     suggestion: 'Remove it, or use the project logger so the output can be filtered.',
+    example: 'logger.debug(value);',
     trigger: (line) => stripComments(line.content).includes('console.log('),
   },
   {
@@ -192,6 +201,7 @@ const RULES: Rule[] = [
     category: 'security',
     title: 'HTML injection sink (innerHTML / document.write)',
     suggestion: 'Set textContent instead, or sanitize the HTML with a trusted library before inserting it.',
+    example: 'element.textContent = userInput;',
     trigger: (line) => /\.(?:inner|outer)HTML\s*\+?=(?!=)|\bdocument\.write(?:ln)?\s*\(/.test(stripComments(line.content)),
   },
   {
@@ -200,6 +210,7 @@ const RULES: Rule[] = [
     category: 'security',
     title: 'Math.random used for a security value',
     suggestion: 'Use crypto.randomBytes() or crypto.randomUUID(). Math.random is predictable.',
+    example: 'import { randomBytes } from "node:crypto";\nconst token = randomBytes(32).toString("hex");',
     trigger: (line) => {
       const code = stripComments(line.content);
       return /Math\.random\s*\(/.test(code) && /token|secret|password|passwd|session|nonce|salt|\bkey\b/i.test(code);
@@ -211,6 +222,7 @@ const RULES: Rule[] = [
     category: 'security',
     title: 'shell command built from non-literal input',
     suggestion: 'Use execFile with the arguments as an array, or check the input against an allow-list first.',
+    example: 'import { execFile } from "node:child_process";\nexecFile("ls", ["-la", dir], callback);',
     trigger: (line) => {
       const m = stripComments(line.content).match(/(?:(?<![.\w$])|child_process\.|\bcp\.)(?:exec|execSync)\s*\((.*)/);
       if (!m) return false;
@@ -224,6 +236,7 @@ const RULES: Rule[] = [
     category: 'security',
     title: 'TLS certificate verification disabled',
     suggestion: 'Remove the override. If the server uses a private certificate authority, trust that CA certificate instead.',
+    example: 'const agent = new https.Agent({ ca: fs.readFileSync("private-ca.pem") });',
     trigger: (line) =>
       /rejectUnauthorized\s*:\s*false|NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*['"]?0/.test(stripComments(line.content)),
   },
@@ -262,6 +275,7 @@ export function runMockRules(parsedDiff: ParsedDiff, maxFindings = 100): Finding
             title: rule.title,
             evidence: `+${line.content}`,
             suggestion: rule.suggestion,
+            ...(rule.example && { suggestedCode: rule.example }),
           };
           findings.push(finding);
         }

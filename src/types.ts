@@ -14,6 +14,8 @@ export interface Finding {
   evidence: string;
   /** How to fix it. Set by the rules reviewer; the llm reviewer does not provide one yet. */
   suggestion?: string;
+  /** Code for the fix. The rules reviewer gives a generic example; the llm reviewer writes it for the offending line. */
+  suggestedCode?: string;
 }
 
 export interface JobUsage {

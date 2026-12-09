@@ -13,6 +13,11 @@ const ghHeaders = { Authorization: `Bearer ${env.GITHUB_TOKEN}`, 'X-GitHub-Api-V
 
 const escapeData = (s) => s.replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
 const escapeProp = (s) => escapeData(s).replace(/:/g, '%3A').replace(/,/g, '%2C');
+// A code fence longer than any run of backticks inside, so model-written code cannot close it early.
+const fenced = (code) => {
+  const fence = '`'.repeat(Math.max(3, ...(code.match(/`+/g) ?? []).map((r) => r.length + 1)));
+  return `${fence}\n${code}\n${fence}`;
+};
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const stop = (message) => {
   console.log(`::error::${escapeData(message)}`);
@@ -94,7 +99,7 @@ if (findings.length) {
           path: f.path,
           line: f.line,
           side: 'RIGHT',
-          body: `**${f.severity.toUpperCase()} · ${f.title}** (\`${f.ruleId}\`)\n\n\`\`\`\n${f.evidence.replace(/^\+/, '')}\n\`\`\`${f.suggestion ? `\n\n**Suggested fix:** ${f.suggestion}` : ''}`,
+          body: `**${f.severity.toUpperCase()} · ${f.title}** (\`${f.ruleId}\`)\n\n\`\`\`\n${f.evidence.replace(/^\+/, '')}\n\`\`\`${f.suggestion ? `\n\n**Suggested fix:** ${f.suggestion}` : ''}${f.suggestedCode ? `\n\n${fenced(f.suggestedCode)}` : ''}`,
         })),
       }),
     });

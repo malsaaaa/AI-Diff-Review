@@ -359,6 +359,12 @@ function noteFor(f, withLocation) {
     fix.append(label, f.suggestion);
     note.append(fix);
   }
+  if (f.suggestedCode) {
+    const code = document.createElement('pre');
+    code.className = 'note-code';
+    code.textContent = f.suggestedCode;
+    note.append(code);
+  }
   if (withLocation && f.evidence) {
     const pre = document.createElement('pre');
     pre.textContent = f.evidence;
