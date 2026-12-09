@@ -60,42 +60,55 @@ class JobQueue {
       });
 
       const findingsMap = new Map<string, Finding>();
-      let failedChunks = 0;
       let lastChunkError: unknown;
 
-      // 2. Process chunks one by one
-      for (let i = 0; i < totalChunks; i++) {
-        const chunkText = chunks[i];
-        let chunkFindings: Finding[] = [];
-
-        if (options.provider === 'mock') {
-          // Parse this chunk's diff
-          const parsed = parseDiff(chunkText);
-          chunkFindings = runMockRules(parsed, Infinity);
-          // Yield so the POST handler can respond and other requests run between chunks.
-          await new Promise((resolve) => setImmediate(resolve));
-        } else {
-          // LLM Provider: one failed chunk must not throw away the findings from the others.
-          try {
-            chunkFindings = await runLlmRules(chunkText, options.maxFindings);
-          } catch (err) {
-            failedChunks++;
-            lastChunkError = err;
-            console.error(`Job ${jobId}: chunk ${i + 1}/${totalChunks} failed:`, err);
-          }
+      // 2. Process chunks one by one. LLM chunks that fail get a second pass at the end, once the host's
+      // per-minute limit has had time to recover. shortcut: two passes only; raise if failures stay common.
+      let pending = chunks.map((_, i) => i);
+      for (let pass = 1; pass <= (options.provider === 'llm' ? 2 : 1) && pending.length > 0; pass++) {
+        if (pass === 2) {
+          await new Promise((resolve) => setTimeout(resolve, Number(process.env.LLM_RETRY_BASE_MS ?? 2000) * 5));
         }
+        const failed: number[] = [];
 
-        // Add findings and stream them as they are discovered
-        for (const finding of chunkFindings) {
-          if (!findingsMap.has(finding.id)) {
-            findingsMap.set(finding.id, finding);
-            // Stream the finding (cap stream to maxFindings)
-            if (findingsMap.size <= options.maxFindings) {
-              store.addSSEEvent(jobId, 'finding', finding);
+        for (const i of pending) {
+          const chunkText = chunks[i];
+          let chunkFindings: Finding[] = [];
+
+          if (options.provider === 'mock') {
+            // Parse this chunk's diff
+            const parsed = parseDiff(chunkText);
+            chunkFindings = runMockRules(parsed, Infinity);
+            // Yield so the POST handler can respond and other requests run between chunks.
+            await new Promise((resolve) => setImmediate(resolve));
+          } else {
+            // LLM Provider: one failed chunk must not throw away the findings from the others.
+            try {
+              chunkFindings = await runLlmRules(chunkText, options.maxFindings);
+            } catch (err) {
+              failed.push(i);
+              lastChunkError = err;
+              console.error(`Job ${jobId}: chunk ${i + 1}/${totalChunks} failed (pass ${pass}):`, err);
+            }
+          }
+
+          // Add findings and stream them as they are discovered
+          for (const finding of chunkFindings) {
+            if (!findingsMap.has(finding.id)) {
+              findingsMap.set(finding.id, finding);
+              // Stream the finding (cap stream to maxFindings)
+              if (findingsMap.size <= options.maxFindings) {
+                store.addSSEEvent(jobId, 'finding', finding);
+              }
             }
           }
         }
+
+        pending = failed;
+        // If nothing succeeded (bad key, host down) a second pass would only repeat the failure.
+        if (pending.length === totalChunks) break;
       }
+      const failedChunks = pending.length;
 
       // Every chunk failed: that is a failed job, not an empty review.
       if (failedChunks === totalChunks) throw lastChunkError;

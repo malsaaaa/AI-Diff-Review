@@ -17,6 +17,7 @@ let fake: http.Server;
 let server: ChildProcess;
 let tmp: string;
 let llmCalls = 0;
+let flakyHits = 0;
 
 const fileDiff = (name: string) => `diff --git a/${name} b/${name}\n--- a/${name}\n+++ b/${name}\n@@ -0,0 +1 @@\n+eval(x);\n`;
 
@@ -28,7 +29,8 @@ before(async () => {
       llmCalls++;
       const user: string = JSON.parse(raw).messages[1].content;
       const file = user.match(/\+\+\+ b\/(\S+)/)?.[1] ?? 'unknown';
-      if (file.startsWith('bad')) {
+      // flaky*.ts fails its first four requests (one whole retry round), then recovers
+      if (file.startsWith('bad') || (file.startsWith('flaky') && flakyHits++ < 4)) {
         res.statusCode = 500;
         res.end('boom');
         return;
@@ -94,6 +96,14 @@ test('LLM diffs are split into small chunks, and one failed chunk keeps the othe
   assert.equal(job.usage.chunks, 3);
   assert.equal(job.usage.failedChunks, 1);
   assert.deepEqual(job.findings.map((f: { path: string }) => f.path), ['good1.ts', 'good2.ts']);
+});
+
+test('a chunk that fails the first pass gets a second pass, and a recovered review is complete', async () => {
+  const job = await review(fileDiff('flaky.ts') + fileDiff('good5.ts'));
+  assert.equal(job.status, 'done');
+  assert.equal(job.usage.chunks, 2);
+  assert.equal(job.usage.failedChunks, undefined);
+  assert.deepEqual(job.findings.map((f: { path: string }) => f.path), ['flaky.ts', 'good5.ts']);
 });
 
 test('a partial review is never served from the cache', async () => {
