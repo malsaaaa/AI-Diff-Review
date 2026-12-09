@@ -6,12 +6,13 @@ A web service that reads a git diff and tells you what looks wrong in it: securi
 
 **Live demo:** https://ai-diff-review-c8pe.onrender.com
 
-It runs on a free Render instance, so the first visit after a quiet spell can take about a minute to wake up. The API needs an access token; ask the repo owner for one.
+It runs on a free Render instance, so the first visit after a quiet spell can take about a minute to wake up. The API needs an access token; ask the repo owner for one. The dashboard can also sign you in with GitHub if the owner has added your username.
 
 ## What it does
 
 - **Two reviewers.** *Rules* is a set of fixed checks: fast, free and predictable. *AI model* sends the diff to a language model for a broader read.
-- **Live results.** Findings stream in as they are found. The dashboard is a diff viewer with a file tree, split and unified views, light and dark themes, and each finding as a comment under its line. You can add your own comments and replies. They are saved with the review, and "Copy link" gives a link that reopens it with all comments (the person opening it needs the access token).
+- **Live results.** Findings stream in as they are found. The dashboard is a diff viewer with a file tree, split and unified views, light and dark themes, and each finding as a comment under its line. You can add your own comments and replies. They are saved with the review, and "Copy link" gives a link that reopens it with all comments (the person opening it needs the access token, or a GitHub sign-in the owner has allowed).
+- **From GitHub.** Paste a public pull request link to load its diff, and optionally sign in with GitHub instead of using the token (see "Sign in with GitHub" below).
 - **Jobs run in the background.** You submit a diff, get a job id straight away, then fetch or stream the result.
 - **Safe to retry.** The same diff is not reviewed twice, and an `Idempotency-Key` header makes repeated requests return the same job.
 - **Other outputs.** SARIF for GitHub code scanning, and a GitHub Action that comments on pull requests.

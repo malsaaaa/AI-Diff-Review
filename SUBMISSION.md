@@ -2,9 +2,9 @@
 
 ## Service Information
 - **Base URL**: `https://ai-diff-review-c8pe.onrender.com`
-- **Bearer Token**: provided separately by the author (needed for all `/v1/*` routes)
+- **Bearer Token**: provided separately by the author (needed for all `/v1/*` routes). The dashboard can also sign in with GitHub instead, for accounts the author has allowed.
 - **Repository URL**: `https://github.com/malsaaaa/AI-Diff-Review`
-- **Dashboard**: the Base URL itself serves a web page where you paste a diff and watch findings appear under the lines they are about.
+- **Dashboard**: the Base URL itself serves a web page where you paste a diff (or a public GitHub pull request link) and watch findings appear as comments under the lines they are about.
 
 ## Architecture
 The service is built on Node.js and TypeScript, utilizing Express for the HTTP layer. State (jobs, findings, idempotency keys, and caches) is kept in an in-memory data store that automatically persists as JSON to `data-store.json` using debounced background writes.
@@ -19,8 +19,10 @@ Asynchronous job scheduling is managed by a custom FIFO execution queue which li
    - **Free-tier limits**: on Groq's free tier a large diff can take several minutes, and the daily allowance can run out. For anything beyond a demo, use a paid key or another host.
 
 ## Verification of Cross-Cutting Behaviors
-All of this runs with `npm test` (58 unit tests plus the integration suite) and on every push in GitHub Actions. The integration suite in `src/test/integration.ts` verifies the main requirements:
+All of this runs with `npm test` (65 unit tests plus the integration suite) and on every push in GitHub Actions. The integration suite in `src/test/integration.ts` verifies the main requirements:
 - **Auth & Spec**: Verified that `/spec` and `/health` are public, and all `/v1/*` routes block missing or wrong tokens with a `401` status.
+- **Comments**: Saved comments are validated (line key, 1 to 2000 characters), signed "Guest" when anonymous, returned with the review, and the diff is only returned when `?include=diff` is asked for.
+- **GitHub sign-in**: A fake GitHub server drives the whole flow: the redirect and `state` cookie, refusal of a forged `state`, a bad code and a user not on the allowed list, an HttpOnly `SameSite=Lax` session cookie, rejection of a tampered cookie and of cookie requests from another origin, comments signed with the GitHub username, and logout.
 - **Idempotency**: Checked that duplicate keys with identical bodies yield the same `jobId`, while mismatched bodies yield a `409` conflict.
 - **Caching**: Confirmed that byte-identical diffs/options avoid reprocessing, returning a completed state instantly with `"cacheHit": true`.
 - **Chunking**: Generated a 300+ KiB diff split across 10 files. Verified that the Rules reviewer parses it into exactly 5 chunks of ≤64 KiB split cleanly on file boundaries.
@@ -29,7 +31,10 @@ All of this runs with `npm test` (58 unit tests plus the integration suite) and 
 Further unit tests cover the Rules reviewer and `review-ignore` comments, SARIF output, and the LLM provider against stubbed responses. A fake OpenAI-compatible server tests the LLM chunking end to end: one failed chunk keeps the other findings, a chunk that recovers on the second pass gives a complete result, partial results are not cached, a daily quota fails fast, and a complete result is cached.
 
 ## Beyond the Requirements
-- **Web dashboard**: paste a diff, pick the reviewer, and findings stream in under their lines.
+- **Web dashboard**: a flat diff viewer with a file tree, split and unified views, light and dark themes, a whitespace toggle, and "Viewed" checkboxes. Findings stream in as comments under their lines, with a suggested fix and code.
+- **Shared reviews**: you can comment and reply on any line. Comments are saved on the server with the review, and "Copy link" gives a link (`/#review=<id>`) that reopens the review with all comments. Reviews and comments are kept for 24 hours, and on Render's free plan a restart can clear them sooner.
+- **Pull request links**: paste `github.com/owner/repo/pull/12` and the browser loads that public PR's diff from GitHub's API. This is limited to public repos and GitHub's 60 requests an hour per network, and the page shows a countdown when that limit is hit.
+- **Sign in with GitHub** (optional): an OAuth flow that replaces the token in the dashboard. Only usernames in `GITHUB_ALLOWED_USERS` may sign in, the session is a signed cookie that survives restarts, and GitHub's own token is discarded after the username is read.
 - **SARIF 2.1.0 output**: `GET /v1/reviews/:jobId?format=sarif` for GitHub code scanning.
 - **GitHub Action** (`action.yml`): reviews a pull request's diff, adds annotations and one inline review per commit, and can fail the check by severity (`fail-on`).
 - **Docker**: a multi-stage `Dockerfile` for deployment.
@@ -42,5 +47,6 @@ Further unit tests cover the Rules reviewer and `review-ignore` comments, SARIF 
   - Add request tracing/correlation IDs for debugging across async loops.
   - Implement a persistent database like PostgreSQL or Redis for distributed scale. On the free Render instance the JSON file is lost on every deploy.
   - Use a paid LLM key or a self-hosted model. The free tier's per-minute and daily token limits are the main constraint on large diffs.
-  - Replace the single shared bearer token with per-user keys that can be revoked.
+  - GitHub sign-in covers the dashboard, but the API and the GitHub Action still use one shared bearer token. Replace it with per-user keys that can be revoked. Sign-in could also unlock private repositories for the pull request loader.
+  - Store comments and sessions in a real database so shared links outlive a restart, and let people edit or delete their comments.
   - Set up horizontal auto-scaling and separate worker threads/microservices for CPU-bound mock scanning and network-bound LLM processing.
