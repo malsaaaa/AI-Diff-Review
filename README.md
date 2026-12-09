@@ -158,7 +158,7 @@ A job's `status` goes `queued`, `running`, then `done` or `failed`. `usage` repo
 
 **Errors:** `400` bad JSON, `401` missing or wrong token, `404` unknown job, `409` same `Idempotency-Key` with a different body, `413` body over 1 MiB, `422` not a valid diff or comment, `429` more than 30 submissions a minute.
 
-Reviews and their comments are kept for 24 hours, up to 200 comments per review. Hosts that wipe the disk on restart (Render's free plan does) clear them sooner.
+Reviews and their comments are kept for 24 hours by default, up to 200 comments per review. Set `REVIEW_TTL_HOURS` (for example `168` for a week) to keep them longer; at most the 500 newest reviews are kept, and each stores its whole diff. Hosts that wipe the disk on restart (Render's free plan does) clear them sooner, whatever the setting.
 
 **Limits:** 1 MiB per request, 4 jobs running at once, 30 submissions per minute per IP.
 

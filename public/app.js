@@ -330,7 +330,7 @@ async function openReview(id) {
     if (!res.ok) {
       if (res.status === 404) { pendingReview = ''; setHash(''); }
       fail(res.status === 404
-        ? 'That review was not found. Reviews are kept for 24 hours, and a restart of the service can clear them sooner.'
+        ? 'That review was not found. Reviews are only kept for a limited time (24 hours by default), and a restart of the service can clear them sooner.'
         : `The review could not be opened (${res.status}). ${data.error?.message || ''}${res.status === 401 ? ' Check the access token, or sign in again.' : ''}`);
       return;
     }

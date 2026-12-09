@@ -1,7 +1,9 @@
+import 'dotenv/config'; // the store evicts old jobs as soon as it loads, so REVIEW_TTL_HOURS must already be read
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
+import { reviewTtlMs } from './config.js';
 import { Job, IdempotencyRecord, Finding, ReviewOptions, JobUsage, SSEEvent, ReviewComment } from './types.js';
 
 export function getRequestHash(diff: string, options: ReviewOptions): string {
@@ -104,18 +106,18 @@ export class DataStore extends EventEmitter {
     }
   }
 
-  // Finished jobs older than the TTL, or beyond the newest MAX_JOBS, are dropped along with their idempotency keys.
-  private static readonly JOB_TTL_MS = 24 * 60 * 60 * 1000;
+  // Finished jobs older than the TTL (REVIEW_TTL_HOURS, 24 by default), or beyond the newest MAX_JOBS, are dropped along with their idempotency keys.
   private static readonly MAX_JOBS = 500;
 
   private evict() {
     const now = Date.now();
+    const ttlMs = reviewTtlMs();
     const finished = [...this.jobs.values()]
       .filter((j) => j.status === 'done' || j.status === 'failed')
       .sort((a, b) => b.updatedAt - a.updatedAt);
     let changed = false;
     finished.forEach((job, i) => {
-      if (i < DataStore.MAX_JOBS && now - job.updatedAt < DataStore.JOB_TTL_MS) return;
+      if (i < DataStore.MAX_JOBS && now - job.updatedAt < ttlMs) return;
       this.jobs.delete(job.jobId);
       for (const [hash, id] of this.cacheIndex) if (id === job.jobId) this.cacheIndex.delete(hash);
       changed = true;
