@@ -81,7 +81,8 @@ button, input, textarea, select { font: inherit; color: inherit; }
 
 .spacer { flex: 1; }
 
-.brand { font-size: 0.875rem; font-weight: 600; white-space: nowrap; }
+.brand { display: flex; align-items: center; gap: 0.5rem; font-size: 0.875rem; font-weight: 600; white-space: nowrap; }
+.brand img { display: block; }
 
 .crumb { display: flex; align-items: center; gap: 0.5rem; color: var(--muted); white-space: nowrap; min-width: 0; }
 .crumb-id { font: 400 0.75rem var(--mono); }

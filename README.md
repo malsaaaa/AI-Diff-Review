@@ -1,4 +1,4 @@
-# AI Diff Review
+# <img src="public/logo.svg" alt="" width="32" height="32" align="absmiddle"> AI Diff Review
 
 A web service that reads a git diff and tells you what looks wrong in it: security holes, risky patterns and sloppy code. You can use it from a web page, from an API, or as a GitHub Action on pull requests.
 
