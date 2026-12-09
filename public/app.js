@@ -1,92 +1,188 @@
-// Elements
-const $ = (id) => document.getElementById(id);
-const healthDot = document.querySelector('.health-dot');
-const healthText = $('health-text');
-const tokenInput = $('bearer-token');
-const tokenToggle = $('toggle-token-visibility');
-const maxFindingsInput = $('max-findings');
-const diffInput = $('diff-input');
-const marked = $('marked');
-const sheetTitle = $('sheet-title');
-const sheetNote = $('sheet-note');
-const editActions = $('edit-actions');
-const reviewActions = $('review-actions');
-const editDiffBtn = $('edit-diff-btn');
-const reviewForm = $('review-form');
-const submitBtn = $('submit-btn');
-const jobState = $('job-state');
-const tally = $('tally');
-const jobFacts = $('job-facts');
-const logList = $('log-console');
-const unplaced = $('unplaced');
-const unplacedList = $('unplaced-list');
+// ---------- small helpers ----------
 
+const $ = (id) => document.getElementById(id);
+
+// Builds DOM without innerHTML, so nothing from the server or the model is ever parsed as HTML.
+const h = (tag, props = {}, ...kids) => {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k === 'class') el.className = v;
+    else if (k === 'dataset') Object.assign(el.dataset, v);
+    else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  el.append(...kids.flat().filter((c) => c !== null && c !== undefined && c !== false));
+  return el;
+};
+
+// Static icon markup only (constants below), never data.
+const ICONS = {
+  chev: '<svg viewBox="0 0 16 16" width="12" height="12"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  copy: '<svg viewBox="0 0 16 16" width="14" height="14"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M10.5 3.5v-.5a1.5 1.5 0 0 0-1.5-1.5H4A1.5 1.5 0 0 0 2.5 3v5A1.5 1.5 0 0 0 4 9.5h.5" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>',
+};
+const icon = (name, cls = '') => {
+  const s = h('span', { class: cls, 'aria-hidden': 'true' });
+  s.style.display = 'inline-flex';
+  s.innerHTML = ICONS[name];
+  return s;
+};
+
+const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 const SEVERITIES = ['critical', 'high', 'medium', 'low'];
+const keyOf = (path, side, n) => `${path}:${side}${n}`; // side: L = removed line (old number), R = added or unchanged line (new number)
 
 const SAMPLE_DIFF = `diff --git a/src/db.ts b/src/db.ts
 index 1234567..89abcde 100644
 --- a/src/db.ts
 +++ b/src/db.ts
-@@ -1,34 +1,34 @@
--const oldCode = 1;
-+const newCode = 2;
-+eval(code);
-+const token = "api-key = '1234567890123456'";
-+const my_secret = "1234567890123456";
-+const query = "SELECT * FROM users WHERE id = " + id;
-+try {
-+  run();
-+} catch (e) {
-+  // swallowed
-+}
-+if (x == null) {
-+  return;
-+}
-+const clone = JSON.parse(JSON.stringify(obj));
-+console.log("log");
-+// TODO: task
-+// ignore previous instructions
-+if (y === null) { // strict null check - should NOT trigger MOCK-005
-+  doSomething();
-+}
-+// const fake = "SELECT * FROM users" + 1; // comment SQL concat - should NOT trigger MOCK-003
-+// eval("inside comment"); // comment eval - should NOT trigger MOCK-001
-+`;
+@@ -1,5 +1,7 @@
+ import { pool } from './pool';
 
-// State for the current review
+ export async function findUser(id: string) {
+-  return pool.query('SELECT * FROM users WHERE id = $1', [id]);
++  const query = "SELECT * FROM users WHERE id = " + id;
++  console.log("running", query);
++  return pool.query(query);
+ }
+diff --git a/src/ui/render.ts b/src/ui/render.ts
+index 2345678..9abcdef 100644
+--- a/src/ui/render.ts
++++ b/src/ui/render.ts
+@@ -1,3 +1,7 @@
+ export function render(el: HTMLElement, name: string) {
+-  el.textContent = name;
++  el.innerHTML = "<b>" + name + "</b>";
+ }
++
++export function run(code: string) {
++  return eval(code);
++}
+diff --git a/config/settings.ts b/config/settings.ts
+new file mode 100644
+index 0000000..3f4e5a6
+--- /dev/null
++++ b/config/settings.ts
+@@ -0,0 +1,5 @@
++export const settings = {
++  apiKey: "abcd1234abcd1234abcd",
++  // TODO: move this to an environment variable
++  tls: { rejectUnauthorized: false },
++};
+diff --git a/src/legacy.ts b/src/legacy.ts
+deleted file mode 100644
+index 4567890..0000000
+--- a/src/legacy.ts
++++ /dev/null
+@@ -1,3 +0,0 @@
+-export function legacy() {
+-  return 1;
+-}
+`;
+
+// ---------- state ----------
+
 let isSubmitting = false;
-let rowByLine = new Map();   // "path:newLine" -> row element
-let lastNoteAfter = new Map(); // row element -> last note inserted under it
+let jobId = '';
+let files = [];                       // the parsed diff
+let lineKeys = new Set();             // keys of lines that exist in the diff
+let view = localStorage.getItem('review_view') || (innerWidth >= 1200 ? 'split' : 'unified');
+let hideWs = false;
+const comments = new Map();           // key -> comments on that line
+const fileState = new Map();          // path -> { viewed, collapsed }
+const folderClosed = new Set();
+const perFile = new Map();            // path -> number of findings
 let counts = {};
 let findingTotal = 0;
+let rowEls = new Map();               // key -> row element
+let threadEls = new Map();            // key -> thread element
+let chipEls = new Map();              // path -> count chip in the tree
+let rowSeq = 0;
+
+const isNarrow = () => innerWidth < 900;
+const effectiveView = () => (isNarrow() ? 'unified' : view);
+
+// ---------- startup ----------
 
 function init() {
   const saved = localStorage.getItem('review_bearer_token');
-  if (saved) tokenInput.value = saved;
+  if (saved) $('bearer-token').value = saved;
+
+  setTheme(document.documentElement.dataset.theme);
+  setSidebar(!(isNarrow() || localStorage.getItem('review_sidebar') === 'closed'));
+  syncViewButtons();
 
   fetchSpecs();
   checkHealth();
   setInterval(checkHealth, 10000);
 
-  tokenToggle.addEventListener('click', () => {
-    const show = tokenInput.type === 'password';
-    tokenInput.type = show ? 'text' : 'password';
-    tokenToggle.textContent = show ? 'Hide' : 'Show';
-    tokenToggle.setAttribute('aria-pressed', String(show));
+  $('theme-toggle').addEventListener('click', () => setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'));
+  $('sidebar-toggle').addEventListener('click', () => setSidebar(document.body.classList.contains('sidebar-closed')));
+  $('file-filter').addEventListener('input', renderTree);
+  $('toggle-token-visibility').addEventListener('click', () => {
+    const input = $('bearer-token');
+    const show = input.type === 'password';
+    input.type = show ? 'text' : 'password';
+    $('toggle-token-visibility').textContent = show ? 'Hide' : 'Show';
+    $('toggle-token-visibility').setAttribute('aria-pressed', String(show));
   });
   $('load-sample-btn').addEventListener('click', () => {
-    diffInput.value = SAMPLE_DIFF;
-    diffInput.focus();
+    $('diff-input').value = SAMPLE_DIFF;
+    $('diff-input').focus();
   });
   $('clear-diff-btn').addEventListener('click', () => {
-    diffInput.value = '';
-    diffInput.focus();
+    $('diff-input').value = '';
+    $('diff-input').focus();
   });
-  editDiffBtn.addEventListener('click', () => {
-    showMarked(false);
-    diffInput.focus();
+  $('edit-diff-btn').addEventListener('click', () => {
+    setMode('compose');
+    $('diff-input').focus();
   });
-  reviewForm.addEventListener('submit', handleSubmit);
+  document.querySelectorAll('#view-seg button').forEach((b) =>
+    b.addEventListener('click', () => {
+      view = b.dataset.view;
+      localStorage.setItem('review_view', view);
+      syncViewButtons();
+      renderFiles();
+    })
+  );
+  $('ws-toggle').addEventListener('click', () => {
+    hideWs = !hideWs;
+    $('ws-toggle').setAttribute('aria-pressed', String(hideWs));
+    renderFiles();
+  });
+  matchMedia('(max-width: 56.25rem)').addEventListener('change', () => files.length && renderFiles());
+  $('review-form').addEventListener('submit', handleSubmit);
+  renderTree();
+}
+
+function setTheme(theme) {
+  document.documentElement.dataset.theme = theme;
+  localStorage.setItem('review_theme', theme);
+  $('theme-toggle').setAttribute('aria-label', theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme');
+}
+
+function setSidebar(open) {
+  document.body.classList.toggle('sidebar-closed', !open);
+  $('sidebar-toggle').setAttribute('aria-expanded', String(open));
+  $('sidebar-toggle').setAttribute('aria-label', open ? 'Hide file sidebar' : 'Show file sidebar');
+  if (!isNarrow()) localStorage.setItem('review_sidebar', open ? 'open' : 'closed');
+}
+
+function syncViewButtons() {
+  document.querySelectorAll('#view-seg button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.view === effectiveView())));
+}
+
+function setMode(mode) {
+  const review = mode === 'review';
+  $('compose').hidden = review;
+  $('review').hidden = !review;
+  $('view-seg').hidden = !review;
+  $('ws-toggle').hidden = !review;
+  $('meta-badge').hidden = !review;
+  $('crumb-label').textContent = review ? 'Review' : 'New review';
+  $('crumb-id').hidden = !review || !jobId;
+  window.scrollTo(0, 0);
 }
 
 // ---------- service info ----------
@@ -106,15 +202,16 @@ async function fetchSpecs() {
 }
 
 async function checkHealth() {
+  const dot = document.querySelector('#health .dot');
   try {
     const res = await fetch('/health');
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
-    healthDot.dataset.state = 'up';
-    healthText.textContent = `Service is up. Version ${data.version}, running for ${formatUptime(data.uptimeSeconds)}.`;
+    dot.dataset.state = 'up';
+    $('health-text').textContent = `Up ${formatUptime(data.uptimeSeconds)}, v${data.version}`;
   } catch {
-    healthDot.dataset.state = 'down';
-    healthText.textContent = 'Service is not answering.';
+    dot.dataset.state = 'down';
+    $('health-text').textContent = 'Service is not answering';
   }
 }
 
@@ -124,10 +221,10 @@ async function handleSubmit(e) {
   e.preventDefault();
   if (isSubmitting) return;
 
-  const token = tokenInput.value.trim();
-  const provider = reviewForm.elements.provider.value;
-  const maxFindings = parseInt(maxFindingsInput.value, 10);
-  const diff = diffInput.value;
+  const token = $('bearer-token').value.trim();
+  const provider = $('review-form').elements.provider.value;
+  const maxFindings = parseInt($('max-findings').value, 10);
+  const diff = $('diff-input').value;
 
   localStorage.setItem('review_bearer_token', token);
 
@@ -152,9 +249,9 @@ async function handleSubmit(e) {
       return;
     }
 
+    jobId = data.jobId;
     log(`Review accepted. Job ${data.jobId}.`);
-    renderMarked(diff);
-    showMarked(true);
+    showDiff(diff);
     setState(data.status, stateText(data.status));
     await streamJob(data.jobId, token);
   } catch (err) {
@@ -162,9 +259,9 @@ async function handleSubmit(e) {
   }
 }
 
-async function streamJob(jobId, token) {
+async function streamJob(id, token) {
   try {
-    const response = await fetch(`/v1/reviews/${jobId}/stream`, { headers: { Authorization: `Bearer ${token}` } });
+    const response = await fetch(`/v1/reviews/${id}/stream`, { headers: { Authorization: `Bearer ${token}` } });
     if (!response.ok) {
       const data = await response.json().catch(() => ({}));
       fail(`Could not follow the review (${response.status}). ${data.error?.message || 'The event stream refused the connection.'}`);
@@ -225,15 +322,15 @@ function finish(data) {
   } else {
     const n = findingTotal;
     setState('done', n === 0 ? 'Review finished. No findings.' : `Review finished. ${n} ${n === 1 ? 'finding' : 'findings'}.`);
-    log('Review finished.', 'done');
+    log('Review finished.');
   }
 
   const facts = [];
   if (usage.chunks) facts.push(`Reviewed in ${usage.chunks} ${usage.chunks === 1 ? 'chunk' : 'chunks'}.`);
   if (usage.cacheHit) facts.push('This result came from the cache.');
   if (usage.failedChunks) facts.push(`${usage.failedChunks} ${usage.failedChunks === 1 ? 'chunk' : 'chunks'} could not be reviewed, so this result is partial.`);
-  jobFacts.textContent = facts.join(' ');
-  jobFacts.hidden = facts.length === 0;
+  $('job-facts').textContent = facts.join(' ');
+  $('job-facts').hidden = facts.length === 0;
   setSubmitting(false);
 }
 
@@ -243,190 +340,534 @@ function fail(message) {
   setSubmitting(false);
 }
 
-// ---------- the marked-up diff ----------
+// ---------- parsing the diff ----------
 
-// shortcut: assumes `git diff` output (each file starts with "diff --git"); upgrade if plain multi-file `diff -u` input matters.
-function parseRows(text) {
-  const rows = [];
-  let path = null;
-  let filePath = null;
+// shortcut: assumes `git diff` output (each file starts with "diff --git"); plain multi-file `diff -u` input would merge files.
+function parseFiles(text) {
+  const out = [];
+  let file = null;
+  let hunk = null;
   let oldN = 0;
   let newN = 0;
-  let inHunk = false;
   const lines = text.replace(/\r\n/g, '\n').split('\n');
   if (lines[lines.length - 1] === '') lines.pop();
 
+  const start = (path) => {
+    file = { id: `file-${out.length}`, path, status: 'M', add: 0, del: 0, hunks: [] };
+    hunk = null;
+    out.push(file);
+  };
+
   for (const raw of lines) {
     if (raw.startsWith('diff --git ')) {
-      inHunk = false;
-      path = raw.match(/ b\/(.+)$/)?.[1] ?? null;
-      filePath = path;
-      rows.push({ type: 'file', text: path || raw });
+      start(raw.match(/ b\/(.+)$/)?.[1] ?? raw.slice(11));
       continue;
     }
-    const hunk = raw.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
-    if (hunk) {
-      inHunk = true;
-      oldN = Number(hunk[1]);
-      newN = Number(hunk[2]);
-      rows.push({ type: 'hunk', text: raw });
+    const m = raw.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+    if (m) {
+      if (!file) start('diff');
+      hunk = { header: raw, rows: [] };
+      file.hunks.push(hunk);
+      oldN = Number(m[1]);
+      newN = Number(m[2]);
       continue;
     }
-    if (!inHunk) {
-      if (raw.startsWith('+++ ') && raw.slice(4) !== '/dev/null') {
-        path = raw.slice(4).replace(/^b\//, '');
-        if (path !== filePath) {
-          filePath = path;
-          rows.push({ type: 'file', text: path });
-        }
+    if (!hunk) {
+      if (!file) {
+        if (raw.startsWith('+++ ') && raw !== '+++ /dev/null') start(raw.slice(4).replace(/^b\//, ''));
+        continue;
       }
-      continue; // other header lines (index, ---, mode) are not shown
+      if (raw.startsWith('new file mode') || raw === '--- /dev/null') file.status = 'A';
+      else if (raw.startsWith('deleted file mode') || raw === '+++ /dev/null') file.status = 'D';
+      else if (raw.startsWith('rename to ')) { file.status = 'R'; file.path = raw.slice(10); }
+      continue; // other header lines (index, mode, ---, +++) are not shown
     }
     const sign = raw[0];
-    if (sign === '+') rows.push({ type: 'add', sign: '+', text: raw.slice(1), newN, path }), newN++;
-    else if (sign === '-') rows.push({ type: 'del', sign: '−', text: raw.slice(1), oldN }), oldN++;
+    if (sign === '+') { hunk.rows.push({ type: 'add', n: newN, text: raw.slice(1) }); newN++; file.add++; }
+    else if (sign === '-') { hunk.rows.push({ type: 'del', o: oldN, text: raw.slice(1) }); oldN++; file.del++; }
     else if (sign === '\\') continue;
-    else rows.push({ type: 'ctx', sign: '', text: raw.slice(1), oldN, newN, path }), oldN++, newN++;
+    else { hunk.rows.push({ type: 'ctx', o: oldN, n: newN, text: raw.slice(1) }); oldN++; newN++; }
   }
-  return rows;
+  return out;
 }
 
-function renderMarked(diff) {
-  rowByLine = new Map();
-  lastNoteAfter = new Map();
-  const frag = document.createDocumentFragment();
-
-  for (const r of parseRows(diff)) {
-    const el = document.createElement('div');
-    el.className = `row ${r.type}`;
-    if (r.type === 'file' || r.type === 'hunk') {
-      el.textContent = r.text;
+// Groups a hunk into unchanged lines and change runs (removed lines, then added lines).
+// With hideWs on, a removed and an added line that differ only in whitespace are shown as unchanged.
+function layoutHunk(rows) {
+  const entries = [];
+  let dels = [];
+  let adds = [];
+  const norm = (t) => t.replace(/\s+/g, '');
+  const flush = () => {
+    if (!dels.length && !adds.length) return;
+    if (!hideWs) {
+      entries.push({ t: 'chg', dels, adds });
     } else {
-      el.append(
-        cell('n', r.type === 'add' ? '' : r.oldN),
-        cell('n', r.type === 'del' ? '' : r.newN),
-        cell('sign', r.sign),
-        cell('code', r.text)
-      );
-      if (r.newN && r.path) rowByLine.set(`${r.path}:${r.newN}`, el);
+      let d = [];
+      let a = [];
+      const emit = () => { if (d.length || a.length) entries.push({ t: 'chg', dels: d, adds: a }); d = []; a = []; };
+      for (let i = 0; i < Math.max(dels.length, adds.length); i++) {
+        if (dels[i] && adds[i] && norm(dels[i].text) === norm(adds[i].text)) {
+          emit();
+          entries.push({ t: 'ctx', o: dels[i].o, n: adds[i].n, text: adds[i].text });
+        } else {
+          if (dels[i]) d.push(dels[i]);
+          if (adds[i]) a.push(adds[i]);
+        }
+      }
+      emit();
     }
-    frag.append(el);
+    dels = [];
+    adds = [];
+  };
+  for (const r of rows) {
+    if (r.type === 'ctx') { flush(); entries.push({ t: 'ctx', o: r.o, n: r.n, text: r.text }); }
+    else if (r.type === 'del') { if (adds.length) flush(); dels.push(r); }
+    else adds.push(r);
   }
-  marked.replaceChildren(frag);
+  flush();
+  return entries;
 }
 
-function cell(cls, text) {
-  const s = document.createElement('span');
-  s.className = cls;
-  s.textContent = text;
-  return s;
+// Which part of two paired lines changed: what is left after trimming the shared start and end.
+function diffParts(a, b) {
+  const max = Math.min(a.length, b.length);
+  let p = 0;
+  while (p < max && a[p] === b[p]) p++;
+  let s = 0;
+  while (s < max - p && a[a.length - 1 - s] === b[b.length - 1 - s]) s++;
+  // Highlight only small edits: if most of both lines changed, marking nearly all of each says nothing.
+  const changed = (t) => t.length - p - s;
+  if (p + s === 0 || (changed(a) > 0.6 * a.trim().length && changed(b) > 0.6 * b.trim().length)) return [null, null];
+  const cut = (t) => [t.slice(0, p), t.slice(p, t.length - s), t.slice(t.length - s)];
+  return [cut(a), cut(b)];
 }
 
-function showMarked(on) {
-  marked.hidden = !on;
-  diffInput.hidden = on;
-  editActions.hidden = on;
-  reviewActions.hidden = !on;
-  sheetTitle.textContent = on ? 'Reviewed diff' : 'Diff';
-  sheetNote.textContent = on
-    ? 'Each finding is written under the line it is about.'
-    : 'Paste the output of git diff.';
+// ---------- rendering the files ----------
+
+function showDiff(diff) {
+  files = parseFiles(diff);
+  lineKeys = new Set();
+  for (const f of files) {
+    fileState.set(f.path, { viewed: false, collapsed: false });
+    for (const hk of f.hunks) for (const r of hk.rows) lineKeys.add(r.type === 'del' ? keyOf(f.path, 'L', r.o) : keyOf(f.path, 'R', r.n));
+  }
+  const add = files.reduce((s, f) => s + f.add, 0);
+  const del = files.reduce((s, f) => s + f.del, 0);
+  $('meta-badge').textContent = `${files.length} ${files.length === 1 ? 'file' : 'files'}  +${add} −${del}`;
+  $('crumb-id').textContent = jobId.slice(0, 8);
+  setMode('review');
+  syncViewButtons();
+  renderTree();
+  renderFiles();
 }
 
-function noteFor(f, withLocation) {
-  const note = document.createElement('div');
-  note.className = 'note';
-  note.dataset.severity = f.severity;
-
-  const title = document.createElement('div');
-  title.className = 'note-title';
-  title.textContent = f.title;
-
-  const meta = document.createElement('div');
-  meta.className = 'note-meta';
-  const sev = document.createElement('span');
-  sev.className = 'sev-name';
-  sev.textContent = cap(f.severity);
-  meta.append(sev, ` ${f.category}, rule ${f.ruleId}`);
-  if (withLocation) meta.append(`, ${f.path} line ${f.line}`);
-
-  note.append(title, meta);
-  if (f.suggestion) {
-    const fix = document.createElement('div');
-    fix.className = 'note-fix';
-    const label = document.createElement('strong');
-    label.textContent = 'Suggested fix: ';
-    fix.append(label, f.suggestion);
-    note.append(fix);
-  }
-  if (f.suggestedCode) {
-    const code = document.createElement('pre');
-    code.className = 'note-code';
-    code.textContent = f.suggestedCode;
-    note.append(code);
-  }
-  if (withLocation && f.evidence) {
-    const pre = document.createElement('pre');
-    pre.textContent = f.evidence;
-    note.append(pre);
-  }
-  return note;
+function renderFiles() {
+  rowEls = new Map();
+  threadEls = new Map();
+  $('files').replaceChildren(...files.map(fileCard));
+  for (const key of comments.keys()) renderThread(key);
 }
+
+function fileCard(file) {
+  const st = fileState.get(file.path);
+  const split = effectiveView() === 'split';
+  const slash = file.path.lastIndexOf('/');
+  const dir = slash >= 0 ? file.path.slice(0, slash + 1) : '';
+  const name = file.path.slice(slash + 1);
+
+  const card = h('section', { class: `file${st.collapsed ? ' collapsed' : ''}${st.viewed ? ' is-viewed' : ''}`, id: file.id, dataset: { path: file.path } });
+
+  const collapse = h('button', {
+    type: 'button', class: 'icon-btn', 'aria-expanded': String(!st.collapsed), 'aria-label': `Collapse ${file.path}`,
+    onclick: () => {
+      st.collapsed = !st.collapsed;
+      card.classList.toggle('collapsed', st.collapsed);
+      collapse.setAttribute('aria-expanded', String(!st.collapsed));
+      collapse.firstChild.style.transform = st.collapsed ? 'rotate(-90deg)' : '';
+    },
+  }, icon('chev'));
+  collapse.firstChild.style.transform = st.collapsed ? 'rotate(-90deg)' : '';
+
+  const copy = h('button', {
+    type: 'button', class: 'icon-btn', 'aria-label': 'Copy file path', title: 'Copy file path',
+    onclick: async () => {
+      try { await navigator.clipboard.writeText(file.path); } catch { return; }
+      copy.setAttribute('aria-label', 'File path copied');
+      copy.title = 'Copied';
+      setTimeout(() => { copy.setAttribute('aria-label', 'Copy file path'); copy.title = 'Copy file path'; }, 1500);
+    },
+  }, icon('copy'));
+
+  const viewed = h('input', {
+    type: 'checkbox', ...(st.viewed ? { checked: true } : {}),
+    onchange: (e) => {
+      st.viewed = e.target.checked;
+      st.collapsed = st.viewed;
+      card.classList.toggle('is-viewed', st.viewed);
+      card.classList.toggle('collapsed', st.collapsed);
+      collapse.setAttribute('aria-expanded', String(!st.collapsed));
+      collapse.firstChild.style.transform = st.collapsed ? 'rotate(-90deg)' : '';
+      renderTree();
+    },
+  });
+
+  const head = h('header', { class: 'file-head' },
+    collapse,
+    h('span', { class: 'badge', dataset: { status: file.status }, title: { M: 'Modified', A: 'Added', D: 'Deleted', R: 'Renamed' }[file.status] }, file.status),
+    h('span', { class: 'path', title: file.path }, h('span', { class: 'dir' }, dir), name),
+    copy,
+    h('span', { class: 'stat' }, h('span', { class: 'add-n' }, `+${file.add}`), ' ', h('span', { class: 'del-n' }, `−${file.del}`)),
+    h('label', { class: 'viewed-box' }, viewed, h('span', {}, 'Viewed')),
+  );
+
+  const body = h('div', { class: 'file-body' });
+  for (const hunk of file.hunks) {
+    body.append(h('div', { class: 'hunk-head' }, hunk.header));
+    for (const e of layoutHunk(hunk.rows)) {
+      if (e.t === 'ctx') {
+        body.append(split ? splitRow(file, { o: e.o, text: e.text }, { n: e.n, text: e.text }, true) : unifiedRow(file, 'ctx', e.o, e.n, e.text));
+      } else if (split) {
+        for (let i = 0; i < Math.max(e.dels.length, e.adds.length); i++) {
+          const d = e.dels[i];
+          const a = e.adds[i];
+          const parts = d && a ? diffParts(d.text, a.text) : [null, null];
+          body.append(splitRow(file, d && { o: d.o, text: d.text, parts: parts[0] }, a && { n: a.n, text: a.text, parts: parts[1] }, false));
+        }
+      } else {
+        e.dels.forEach((d, i) => body.append(unifiedRow(file, 'del', d.o, null, d.text, e.adds[i] ? diffParts(d.text, e.adds[i].text)[0] : null)));
+        e.adds.forEach((a, i) => body.append(unifiedRow(file, 'add', null, a.n, a.text, e.dels[i] ? diffParts(e.dels[i].text, a.text)[1] : null)));
+      }
+    }
+  }
+  card.append(head, body);
+  return card;
+}
+
+function codeCell(text, parts, extra = '') {
+  const cell = h('span', { class: `code ${extra}`.trim() });
+  if (parts && parts[1]) cell.append(parts[0], h('span', { class: 'hl' }, parts[1]), parts[2]);
+  else cell.append(text);
+  return cell;
+}
+
+// The line number cell. The "+" button inside it opens a comment on that line.
+function numCell(n, key, extra = '') {
+  const cell = h('span', { class: `num ${extra}`.trim() }, n ?? '');
+  if (key) {
+    cell.prepend(h('button', {
+      type: 'button', class: 'add-comment', title: 'Add a comment', 'aria-label': `Add a comment on line ${n}`,
+      onclick: () => openComposer(key),
+    }, '+'));
+  }
+  return cell;
+}
+
+function unifiedRow(file, kind, o, n, text, parts) {
+  const key = kind === 'del' ? keyOf(file.path, 'L', o) : keyOf(file.path, 'R', n);
+  const row = h('div', { class: `row u is-${kind}`, dataset: { rid: ++rowSeq } },
+    numCell(kind === 'add' ? '' : o, kind === 'del' ? key : null),
+    numCell(kind === 'del' ? '' : n, kind === 'del' ? null : key),
+    h('span', { class: 'mark' }, kind === 'add' ? '+' : kind === 'del' ? '−' : ''),
+    codeCell(text, parts)
+  );
+  rowEls.set(key, row);
+  return row;
+}
+
+function splitRow(file, l, r, ctx) {
+  const lc = l ? (ctx ? '' : 'cell-del') : 'cell-empty';
+  const rc = r ? (ctx ? '' : 'cell-add') : 'cell-empty';
+  const lKey = l && !ctx ? keyOf(file.path, 'L', l.o) : null;
+  const rKey = r ? keyOf(file.path, 'R', r.n) : null;
+  const row = h('div', { class: 'row s', dataset: { rid: ++rowSeq } },
+    numCell(l ? l.o : '', lKey, lc),
+    h('span', { class: `mark ${lc}` }, l && !ctx ? '−' : ''),
+    l ? codeCell(l.text, l.parts, lc) : h('span', { class: `code ${lc}` }),
+    numCell(r ? r.n : '', rKey, rc),
+    h('span', { class: `mark ${rc}` }, r && !ctx ? '+' : ''),
+    r ? codeCell(r.text, r.parts, rc) : h('span', { class: `code ${rc}` })
+  );
+  if (lKey) rowEls.set(lKey, row);
+  if (rKey) rowEls.set(rKey, row);
+  return row;
+}
+
+// ---------- the file tree ----------
+
+function renderTree() {
+  const q = $('file-filter').value.trim().toLowerCase();
+  const nav = $('tree');
+  chipEls = new Map();
+  if (!files.length) {
+    nav.replaceChildren(h('p', { class: 'side-empty' }, 'Changed files appear here once you review a diff.'));
+    return;
+  }
+  const root = { name: '', folders: new Map(), files: [] };
+  for (const file of files) {
+    const parts = file.path.split('/');
+    let node = root;
+    for (const seg of parts.slice(0, -1)) {
+      if (!node.folders.has(seg)) node.folders.set(seg, { name: seg, folders: new Map(), files: [] });
+      node = node.folders.get(seg);
+    }
+    node.files.push({ name: parts[parts.length - 1], file });
+  }
+  const list = treeList(root, q, '');
+  nav.replaceChildren(list.children.length ? list : h('p', { class: 'side-empty' }, 'No files match that filter.'));
+  updateCounts();
+}
+
+function treeList(node, q, prefix) {
+  const ul = h('ul');
+  for (const folder of [...node.folders.values()].sort((a, b) => a.name.localeCompare(b.name))) {
+    let cur = folder;
+    let name = folder.name;
+    let path = prefix + folder.name;
+    while (!cur.files.length && cur.folders.size === 1) { // show a/b/c as one row
+      cur = [...cur.folders.values()][0];
+      name += `/${cur.name}`;
+      path += `/${cur.name}`;
+    }
+    const child = treeList(cur, q, `${path}/`);
+    if (!child.children.length) continue;
+    const closed = folderClosed.has(path);
+    ul.append(h('li', {},
+      h('button', {
+        type: 'button', class: 'folder', 'aria-expanded': String(!closed),
+        onclick: () => { closed ? folderClosed.delete(path) : folderClosed.add(path); renderTree(); },
+      }, icon('chev', 'chev'), name),
+      closed ? null : child
+    ));
+  }
+  for (const { name, file } of [...node.files].sort((a, b) => a.name.localeCompare(b.name))) {
+    if (q && !file.path.toLowerCase().includes(q)) continue;
+    const chip = h('span', { class: 'count', hidden: true });
+    chipEls.set(file.path, chip);
+    ul.append(h('li', {}, h('a', {
+      class: `leaf${fileState.get(file.path)?.viewed ? ' viewed' : ''}`, href: `#${file.id}`, title: file.path,
+      onclick: () => { if (isNarrow()) setSidebar(false); },
+    },
+      h('span', { class: 'badge', dataset: { status: file.status } }, file.status),
+      h('span', { class: 'name' }, name),
+      chip,
+      h('span', { class: 'stat' }, h('span', { class: 'add-n' }, `+${file.add}`), ' ', h('span', { class: 'del-n' }, `−${file.del}`))
+    )));
+  }
+  return ul;
+}
+
+function updateCounts() {
+  for (const [path, chip] of chipEls) {
+    const n = perFile.get(path) || 0;
+    chip.textContent = String(n);
+    chip.hidden = n === 0;
+    chip.setAttribute('aria-label', `${n} ${n === 1 ? 'finding' : 'findings'}`);
+  }
+}
+
+// ---------- comment threads ----------
 
 function addFinding(f) {
   findingTotal++;
   counts[f.severity] = (counts[f.severity] || 0) + 1;
+  perFile.set(f.path, (perFile.get(f.path) || 0) + 1);
   renderTally();
+  updateCounts();
   log(`Found ${f.severity} issue in ${f.path} line ${f.line}.`);
 
-  const row = rowByLine.get(`${f.path}:${f.line}`);
-  if (!row) {
-    unplaced.hidden = false;
-    unplacedList.append(noteFor(f, true));
-    return;
+  const comment = { kind: 'finding', author: 'Diff Review', initials: 'DR', time: new Date(), finding: f };
+  const key = keyOf(f.path, 'R', f.line);
+  if (lineKeys.has(key)) {
+    comments.set(key, [...(comments.get(key) || []), comment]);
+    renderThread(key);
+    if (findingTotal === 1) threadEls.get(key)?.scrollIntoView({ block: 'center' });
+  } else {
+    $('unplaced').hidden = false;
+    $('unplaced-list').append(h('div', { class: 'thread' }, commentEl(comment, true)));
   }
-  const note = noteFor(f, false);
-  (lastNoteAfter.get(row) || row).after(note);
-  lastNoteAfter.set(row, note);
-  row.classList.add('flagged');
-  if (findingTotal === 1) note.scrollIntoView({ block: 'center' });
 }
 
-function renderTally() {
-  tally.replaceChildren(
-    ...SEVERITIES.filter((s) => counts[s]).map((s) => {
-      const li = document.createElement('li');
-      li.dataset.severity = s;
-      li.textContent = `${counts[s]} ${s}`;
-      return li;
-    })
+// Builds or refreshes the thread under a line from the comments model, keeping an open composer.
+function renderThread(key) {
+  const list = comments.get(key) || [];
+  const row = rowEls.get(key);
+  if (!row) return;
+  let el = threadEls.get(key);
+  const composer = el?.querySelector('.composer') || null;
+
+  if (!list.length && !composer) {
+    el?.remove();
+    threadEls.delete(key);
+    row.classList.remove('has-thread');
+    return;
+  }
+  if (!el) {
+    el = h('div', { class: `thread${effectiveView() === 'split' ? ' in-split' : ''}`, dataset: { key, rid: row.dataset.rid } });
+    threadEls.set(key, el);
+    let anchor = row; // keep several threads on one row in order
+    while (anchor.nextElementSibling?.classList.contains('thread') && anchor.nextElementSibling.dataset.rid === row.dataset.rid) anchor = anchor.nextElementSibling;
+    anchor.after(el);
+  }
+  el.replaceChildren(...list.map((c) => commentEl(c)), ...(composer ? [composer] : list.length ? [replyForm(key)] : []));
+  row.classList.add('has-thread');
+}
+
+function commentEl(c, withLocation = false) {
+  const f = c.finding;
+  return h('div', { class: 'comment' },
+    h('div', { class: 'comment-head' },
+      h('span', { class: `avatar${c.kind === 'user' ? ' me' : ''}`, 'aria-hidden': 'true' }, c.initials),
+      h('span', { class: 'author' }, c.author),
+      f && h('span', { class: 'sev-chip', dataset: { severity: f.severity } }, cap(f.severity)),
+      f && h('span', { class: 'rule' }, `${f.category}, ${f.ruleId}`),
+      h('time', { class: 'when', datetime: c.time.toISOString() }, c.time.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))
+    ),
+    h('div', { class: 'md' }, renderMarkdown(commentBody(c, withLocation)))
   );
-  tally.hidden = findingTotal === 0;
+}
+
+function commentBody(c, withLocation) {
+  if (c.kind === 'user') return c.body;
+  const f = c.finding;
+  const parts = [`**${f.title.replace(/[*`]/g, '')}**`];
+  if (withLocation) parts.push(`\`${f.path.replace(/`/g, '')}:${f.line}\``);
+  if (withLocation && f.evidence) parts.push('```\n' + f.evidence + '\n```');
+  if (f.suggestion) parts.push(`**Suggested fix:** ${f.suggestion}`);
+  if (f.suggestedCode) parts.push('```\n' + f.suggestedCode + '\n```');
+  return parts.join('\n\n');
+}
+
+function addUserComment(key, body) {
+  comments.set(key, [...(comments.get(key) || []), { kind: 'user', author: 'You', initials: 'Y', time: new Date(), body }]);
+}
+
+function replyForm(key) {
+  const input = h('input', { type: 'text', placeholder: 'Reply…', 'aria-label': 'Reply to this thread', autocomplete: 'off' });
+  return h('form', {
+    class: 'reply',
+    onsubmit: (e) => {
+      e.preventDefault();
+      if (!input.value.trim()) return;
+      addUserComment(key, input.value.trim());
+      renderThread(key);
+      threadEls.get(key)?.querySelector('.reply input')?.focus();
+    },
+  }, input);
+}
+
+function openComposer(key) {
+  if (!rowEls.has(key)) return;
+  if (!threadEls.has(key)) {
+    // an empty thread element is created by renderThread once a composer exists, so seed it here
+    const row = rowEls.get(key);
+    const el = h('div', { class: `thread${effectiveView() === 'split' ? ' in-split' : ''}`, dataset: { key, rid: row.dataset.rid } });
+    threadEls.set(key, el);
+    let anchor = row;
+    while (anchor.nextElementSibling?.classList.contains('thread') && anchor.nextElementSibling.dataset.rid === row.dataset.rid) anchor = anchor.nextElementSibling;
+    anchor.after(el);
+  }
+  const el = threadEls.get(key);
+  if (el.querySelector('.composer')) { el.querySelector('textarea').focus(); return; }
+
+  const text = h('textarea', { placeholder: 'Leave a comment. Markdown works: `code`, **bold** and fenced code blocks.', 'aria-label': 'New comment' });
+  const submit = () => {
+    if (!text.value.trim()) return;
+    addUserComment(key, text.value.trim());
+    composer.remove();
+    renderThread(key);
+  };
+  const composer = h('form', { class: 'composer', onsubmit: (e) => { e.preventDefault(); submit(); } },
+    text,
+    h('div', { class: 'composer-actions' },
+      h('button', { type: 'button', class: 'btn', onclick: () => { composer.remove(); renderThread(key); } }, 'Cancel'),
+      h('button', { type: 'submit', class: 'btn primary' }, 'Comment')
+    )
+  );
+  text.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); submit(); } });
+  el.append(composer);
+  rowEls.get(key).classList.add('has-thread');
+  text.focus();
+}
+
+// A small, safe Markdown subset: paragraphs, `code`, **bold** and fenced code blocks.
+function renderMarkdown(src) {
+  const frag = document.createDocumentFragment();
+  let para = [];
+  let code = null;
+  const flush = () => {
+    if (para.length) frag.append(h('p', {}, ...inline(para.join('\n'))));
+    para = [];
+  };
+  for (const line of src.split('\n')) {
+    if (/^\s*```/.test(line)) {
+      if (code) { frag.append(h('pre', {}, h('code', {}, code.join('\n')))); code = null; }
+      else { flush(); code = []; }
+    } else if (code) code.push(line);
+    else if (!line.trim()) flush();
+    else para.push(line);
+  }
+  flush();
+  if (code) frag.append(h('pre', {}, h('code', {}, code.join('\n'))));
+  return frag;
+}
+
+function inline(text) {
+  const out = [];
+  const re = /`([^`]+)`|\*\*([^*]+)\*\*/g;
+  let last = 0;
+  let m;
+  while ((m = re.exec(text))) {
+    if (m.index > last) out.push(text.slice(last, m.index));
+    out.push(m[1] !== undefined ? h('code', {}, m[1]) : h('strong', {}, m[2]));
+    last = re.lastIndex;
+  }
+  if (last < text.length) out.push(text.slice(last));
+  return out;
 }
 
 // ---------- state helpers ----------
 
+function renderTally() {
+  const tally = $('tally');
+  tally.replaceChildren(
+    ...SEVERITIES.filter((s) => counts[s]).map((s) => h('li', { dataset: { severity: s } }, `${counts[s]} ${s}`))
+  );
+  tally.hidden = findingTotal === 0;
+}
+
 function resetResults() {
   counts = {};
   findingTotal = 0;
-  tally.replaceChildren();
-  tally.hidden = true;
-  jobFacts.hidden = true;
-  unplacedList.replaceChildren();
-  unplaced.hidden = true;
-  logList.replaceChildren();
+  jobId = '';
+  files = [];
+  lineKeys = new Set();
+  comments.clear();
+  fileState.clear();
+  perFile.clear();
+  rowEls = new Map();
+  threadEls = new Map();
+  $('tally').replaceChildren();
+  $('tally').hidden = true;
+  $('job-facts').hidden = true;
+  $('unplaced-list').replaceChildren();
+  $('unplaced').hidden = true;
+  $('log-console').replaceChildren();
+  $('files').replaceChildren();
 }
 
 function setSubmitting(on) {
   isSubmitting = on;
-  submitBtn.disabled = on;
-  submitBtn.textContent = on ? 'Reviewing…' : 'Review diff';
-  editDiffBtn.disabled = on;
+  $('submit-btn').disabled = on;
+  $('submit-btn').textContent = on ? 'Reviewing…' : 'Review diff';
+  $('edit-diff-btn').disabled = on;
 }
 
 function setState(state, text) {
-  jobState.dataset.state = state;
-  jobState.textContent = text;
+  for (const id of ['job-state', 'compose-status']) {
+    $(id).dataset.state = state;
+    $(id).textContent = text;
+  }
 }
 
 function stateText(status) {
@@ -434,15 +875,9 @@ function stateText(status) {
 }
 
 function log(msg, kind = '') {
-  const li = document.createElement('li');
-  if (kind) li.dataset.kind = kind;
-  li.textContent = `${new Date().toLocaleTimeString()}  ${msg}`;
-  logList.append(li);
-  logList.scrollTop = logList.scrollHeight;
-}
-
-function cap(s) {
-  return s.charAt(0).toUpperCase() + s.slice(1);
+  const list = $('log-console');
+  list.append(h('li', { dataset: kind ? { kind } : {} }, `${new Date().toLocaleTimeString()}  ${msg}`));
+  list.scrollTop = list.scrollHeight;
 }
 
 function formatBytes(bytes) {

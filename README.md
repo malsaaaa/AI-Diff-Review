@@ -11,7 +11,7 @@ It runs on a free Render instance, so the first visit after a quiet spell can ta
 ## What it does
 
 - **Two reviewers.** *Rules* is a set of fixed checks: fast, free and predictable. *AI model* sends the diff to a language model for a broader read.
-- **Live results.** Findings stream in as they are found, and the dashboard shows each one under the line it is about.
+- **Live results.** Findings stream in as they are found. The dashboard is a diff viewer with a file tree, split and unified views, light and dark themes, and each finding as a comment under its line. You can add your own comments too (they are not saved).
 - **Jobs run in the background.** You submit a diff, get a job id straight away, then fetch or stream the result.
 - **Safe to retry.** The same diff is not reviewed twice, and an `Idempotency-Key` header makes repeated requests return the same job.
 - **Other outputs.** SARIF for GitHub code scanning, and a GitHub Action that comments on pull requests.

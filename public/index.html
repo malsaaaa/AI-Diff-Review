@@ -4,97 +4,138 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Diff Review</title>
+  <script>
+    // Set the theme before first paint so a dark page never flashes white.
+    (function () {
+      var saved = localStorage.getItem('review_theme');
+      var dark = saved ? saved === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+      document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+    })();
+  </script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;600;800&family=Spline+Sans+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="index.css">
 </head>
 <body>
-  <div class="page">
-    <header class="top">
-      <h1 class="wordmark">Diff Review</h1>
-      <p class="health" id="health" role="status">
-        <span class="health-dot" data-state="unknown"></span>
-        <span id="health-text">Checking service</span>
-      </p>
-    </header>
+  <header class="topbar">
+    <button type="button" class="icon-btn" id="sidebar-toggle" aria-controls="sidebar" aria-expanded="true" aria-label="Hide file sidebar">
+      <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M6.5 3v10" stroke="currentColor" stroke-width="1.3"/></svg>
+    </button>
+    <h1 class="brand">Diff Review</h1>
+    <nav class="crumb" aria-label="Breadcrumb">
+      <span class="crumb-sep" aria-hidden="true">/</span>
+      <span id="crumb-label">New review</span>
+      <span class="crumb-id" id="crumb-id" hidden></span>
+    </nav>
+    <span class="meta-badge" id="meta-badge" hidden></span>
 
-    <main class="desk">
-      <!-- The diff: pasted here, then marked up in place once the review runs -->
-      <section class="sheet" aria-labelledby="sheet-title">
-        <div class="sheet-bar">
-          <h2 id="sheet-title">Diff</h2>
-          <p class="sheet-note" id="sheet-note">Paste the output of <code>git diff</code>.</p>
-          <div class="sheet-actions" id="edit-actions">
-            <button type="button" class="link-btn" id="load-sample-btn">Try a sample</button>
-            <button type="button" class="link-btn" id="clear-diff-btn">Clear</button>
+    <div class="spacer"></div>
+
+    <div class="seg" id="view-seg" role="group" aria-label="Diff layout" hidden>
+      <button type="button" data-view="split" aria-pressed="false">Split</button>
+      <button type="button" data-view="unified" aria-pressed="true">Unified</button>
+    </div>
+    <button type="button" class="toggle" id="ws-toggle" aria-pressed="false" hidden>Hide whitespace</button>
+
+    <p class="health" id="health" role="status">
+      <span class="dot" data-state="unknown"></span>
+      <span id="health-text">Checking service</span>
+    </p>
+    <button type="button" class="icon-btn" id="theme-toggle" aria-label="Switch to dark theme">
+      <svg class="icon-moon" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M13.5 9.6A5.6 5.6 0 0 1 6.4 2.5a5.6 5.6 0 1 0 7.1 7.1z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><circle cx="8" cy="8" r="2.8" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M3.4 12.6l1.1-1.1M11.5 4.5l1.1-1.1" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
+    </button>
+  </header>
+
+  <div class="shell" id="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Changed files">
+      <div class="side-head">
+        <input type="search" id="file-filter" placeholder="Filter files" aria-label="Filter files" autocomplete="off">
+      </div>
+      <nav class="tree" id="tree" aria-label="File tree">
+        <p class="side-empty">Changed files appear here once you review a diff.</p>
+      </nav>
+    </aside>
+
+    <main class="canvas">
+      <!-- Compose: paste a diff and choose how to review it -->
+      <section class="compose" id="compose" aria-label="New review">
+        <form id="review-form" class="compose-grid">
+          <div class="paste">
+            <div class="paste-head">
+              <label for="diff-input">Diff</label>
+              <span class="paste-actions">
+                <button type="button" class="link-btn" id="load-sample-btn">Try a sample</button>
+                <button type="button" class="link-btn" id="clear-diff-btn">Clear</button>
+              </span>
+            </div>
+            <textarea id="diff-input" spellcheck="false" placeholder="Paste the output of git diff here." required></textarea>
           </div>
-          <div class="sheet-actions" id="review-actions" hidden>
-            <button type="button" class="link-btn" id="edit-diff-btn">Edit diff</button>
+
+          <div class="options">
+            <div class="field">
+              <label for="bearer-token">Access token</label>
+              <div class="inline">
+                <input type="password" id="bearer-token" autocomplete="off" placeholder="The API bearer token" required>
+                <button type="button" class="link-btn" id="toggle-token-visibility" aria-pressed="false">Show</button>
+              </div>
+            </div>
+
+            <fieldset class="field">
+              <legend>Reviewer</legend>
+              <label class="choice">
+                <input type="radio" name="provider" value="mock" checked>
+                <span class="choice-name">Rules</span>
+                <span class="choice-help">Fixed checks. Instant and free.</span>
+              </label>
+              <label class="choice">
+                <input type="radio" name="provider" value="llm">
+                <span class="choice-name">AI model</span>
+                <span class="choice-help">Reads the diff in chunks. Slower, and limited by the model host's quota.</span>
+              </label>
+            </fieldset>
+
+            <div class="field">
+              <label for="max-findings">Findings to keep</label>
+              <input type="number" id="max-findings" value="100" min="1" max="1000">
+            </div>
+
+            <button type="submit" class="btn primary" id="submit-btn">Review diff</button>
+            <p class="state" id="compose-status" data-state="idle" role="status"></p>
+
+            <dl class="limits" aria-label="Service limits">
+              <div><dt>Largest diff</dt><dd id="spec-payload">–</dd></div>
+              <div><dt>Chunk size</dt><dd id="spec-chunk">–</dd></div>
+              <div><dt>Parallel reviews</dt><dd id="spec-concurrency">–</dd></div>
+              <div><dt>Requests allowed</dt><dd id="spec-rate">–</dd></div>
+            </dl>
           </div>
-        </div>
-
-        <textarea id="diff-input" form="review-form" spellcheck="false" aria-label="Unified diff" placeholder="diff --git a/src/app.ts b/src/app.ts&#10;--- a/src/app.ts&#10;+++ b/src/app.ts&#10;@@ -1,3 +1,4 @@&#10;..." required></textarea>
-
-        <div class="marked" id="marked" hidden tabindex="0" aria-label="Reviewed diff with findings"></div>
-
-        <section class="unplaced" id="unplaced" hidden aria-labelledby="unplaced-title">
-          <h3 id="unplaced-title">Findings that don't match a line in this diff</h3>
-          <div id="unplaced-list"></div>
-        </section>
+        </form>
       </section>
 
-      <!-- The margin: everything you set, and what is happening -->
-      <aside class="margin" aria-label="Review settings and progress">
-        <form id="review-form" class="setup">
-          <div class="field">
-            <label for="bearer-token">Access token</label>
-            <div class="inline">
-              <input type="password" id="bearer-token" autocomplete="off" placeholder="The API bearer token" required>
-              <button type="button" class="link-btn" id="toggle-token-visibility" aria-pressed="false">Show</button>
-            </div>
-          </div>
-
-          <fieldset class="field">
-            <legend>Reviewer</legend>
-            <label class="choice">
-              <input type="radio" name="provider" value="mock" checked>
-              <span class="choice-name">Rules</span>
-              <span class="choice-help">Fixed checks. Instant and free.</span>
-            </label>
-            <label class="choice">
-              <input type="radio" name="provider" value="llm">
-              <span class="choice-name">AI model</span>
-              <span class="choice-help">Reads the diff in chunks. Slower, and limited by the model host's quota.</span>
-            </label>
-          </fieldset>
-
-          <div class="field">
-            <label for="max-findings">Findings to keep</label>
-            <input type="number" id="max-findings" value="100" min="1" max="1000">
-          </div>
-
-          <button type="submit" class="run" id="submit-btn">Review diff</button>
-        </form>
-
-        <section class="progress" aria-labelledby="progress-title">
-          <h2 id="progress-title">Progress</h2>
-          <p class="state" id="job-state" data-state="idle" role="status">Nothing running. Paste a diff and review it.</p>
+      <!-- Review: the marked-up diff -->
+      <section class="review" id="review" aria-label="Review result" hidden>
+        <div class="summary">
+          <p class="state" id="job-state" data-state="idle" role="status"></p>
           <ul class="tally" id="tally" hidden></ul>
           <p class="facts" id="job-facts" hidden></p>
-          <details class="activity">
-            <summary>Activity log</summary>
-            <ol class="log" id="log-console" aria-live="off"></ol>
-          </details>
+          <span class="spacer"></span>
+          <button type="button" class="btn" id="edit-diff-btn">Edit diff</button>
+        </div>
+
+        <details class="activity">
+          <summary>Activity log</summary>
+          <ol class="log" id="log-console"></ol>
+        </details>
+
+        <section class="general" id="unplaced" aria-labelledby="unplaced-title" hidden>
+          <h2 id="unplaced-title">Findings that don't match a line in this diff</h2>
+          <div id="unplaced-list"></div>
         </section>
 
-        <dl class="limits" aria-label="Service limits">
-          <div><dt>Largest diff</dt><dd id="spec-payload">–</dd></div>
-          <div><dt>Chunk size</dt><dd id="spec-chunk">–</dd></div>
-          <div><dt>Parallel reviews</dt><dd id="spec-concurrency">–</dd></div>
-          <div><dt>Requests allowed</dt><dd id="spec-rate">–</dd></div>
-        </dl>
-      </aside>
+        <div id="files"></div>
+      </section>
     </main>
   </div>
 
