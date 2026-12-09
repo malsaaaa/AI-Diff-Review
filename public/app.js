@@ -123,10 +123,14 @@ function init() {
   $('theme-toggle').addEventListener('click', () => setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'));
   $('sidebar-toggle').addEventListener('click', () => setSidebar(document.body.classList.contains('sidebar-closed')));
   $('file-filter').addEventListener('input', renderTree);
+  // Masking by CSS keeps password managers from offering to save the token. A browser without it gets a real password field.
+  const canMask = CSS.supports('-webkit-text-security', 'disc');
+  if (!canMask) $('bearer-token').type = 'password';
   $('toggle-token-visibility').addEventListener('click', () => {
     const input = $('bearer-token');
-    const show = input.type === 'password';
-    input.type = show ? 'text' : 'password';
+    const show = !input.classList.contains('revealed');
+    input.classList.toggle('revealed', show);
+    if (!canMask) input.type = show ? 'text' : 'password';
     $('toggle-token-visibility').textContent = show ? 'Hide' : 'Show';
     $('toggle-token-visibility').setAttribute('aria-pressed', String(show));
   });

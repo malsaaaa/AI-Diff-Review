@@ -175,6 +175,9 @@ input[type="search"], input[type="password"], input[type="text"], input[type="nu
 }
 input::placeholder, textarea::placeholder { color: var(--muted); }
 input[type="number"] { max-width: 7rem; }
+/* A masked text field, not type=password, so browsers do not offer to save the token as a login. */
+.secret { -webkit-text-security: disc; }
+.secret.revealed { -webkit-text-security: none; }
 
 .side-empty { padding: 1rem 0.75rem; color: var(--muted); }
 
