@@ -189,8 +189,18 @@ async function init() {
     const btn = $('share-btn');
     let label = 'Link copied';
     try { await navigator.clipboard.writeText(`${location.origin}${location.pathname}#review=${jobId}`); } catch { label = 'Copy failed'; }
+    // The server knows when the review will be deleted, so ask it rather than guess.
+    try {
+      const res = await fetch(`/v1/reviews/${encodeURIComponent(jobId)}`, { headers: authHeaders() });
+      const { expiresAt } = await res.json();
+      if (expiresAt) {
+        const until = new Date(expiresAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+        btn.title = `Kept until ${until}`;
+        if (label === 'Link copied' && !isNarrow()) label = `Copied, until ${until}`; // a phone's top bar has no room for the longer label
+      }
+    } catch { /* the link is copied either way */ }
     btn.textContent = label;
-    setTimeout(() => { btn.textContent = 'Copy link'; }, 1500);
+    setTimeout(() => { btn.textContent = 'Copy link'; }, 2500);
   });
   // A shared link needs the access token. If it is missing, Enter in the token box opens the review.
   $('bearer-token').addEventListener('keydown', (e) => {
@@ -330,7 +340,7 @@ async function openReview(id) {
     if (!res.ok) {
       if (res.status === 404) { pendingReview = ''; setHash(''); }
       fail(res.status === 404
-        ? 'That review was not found. Reviews are only kept for a limited time (24 hours by default), and a restart of the service can clear them sooner.'
+        ? 'That review was not found. It may have passed the time it was kept for (chosen when it was made, 24 hours by default), or the service was restarted without a database to keep reviews in.'
         : `The review could not be opened (${res.status}). ${data.error?.message || ''}${res.status === 401 ? ' Check the access token, or sign in again.' : ''}`);
       return;
     }
@@ -379,15 +389,28 @@ function setMode(mode) {
 
 // ---------- service info ----------
 
+function lifetimeLabel(hours) {
+  if (hours < 24 || hours % 24) return `${hours} ${hours === 1 ? 'hour' : 'hours'}`;
+  const days = hours / 24;
+  return `${days} ${days === 1 ? 'day' : 'days'}`;
+}
+
+// Offers the usual lifetimes up to what the server allows, with its default preselected.
+function fillLifetimes({ defaultHours, maxHours }) {
+  const hours = [...new Set([1, 24, 168, 720, defaultHours, maxHours])].filter((x) => x <= maxHours).sort((a, b) => a - b);
+  $('ttl').replaceChildren(...hours.map((x) => h('option', { value: String(x), selected: x === defaultHours }, lifetimeLabel(x))));
+}
+
 async function fetchSpecs() {
   try {
     const res = await fetch('/spec');
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const { limits } = await res.json();
+    const { limits, reviewLifetime } = await res.json();
     $('spec-payload').textContent = formatBytes(limits.maxPayloadBytes);
     $('spec-chunk').textContent = formatBytes(limits.chunkBytes);
     $('spec-concurrency').textContent = String(limits.maxConcurrentJobs);
     $('spec-rate').textContent = `${limits.rateLimitPerMinute} per minute`;
+    if (reviewLifetime) fillLifetimes(reviewLifetime);
   } catch (err) {
     console.error('Could not load service limits:', err);
   }
@@ -428,7 +451,7 @@ async function handleSubmit(e) {
     const response = await fetch('/v1/reviews', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...authHeaders() },
-      body: JSON.stringify({ diff, options: { provider, maxFindings } })
+      body: JSON.stringify({ diff, options: { provider, maxFindings, ...($('ttl').value && { ttlHours: Number($('ttl').value) }) } })
     });
     const data = await response.json();
 

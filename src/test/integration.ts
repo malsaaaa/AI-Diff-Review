@@ -452,6 +452,31 @@ async function main() {
     if (out.status !== 204 || !out.headers.getSetCookie().some((c) => c.startsWith('session=;') && c.includes('Max-Age=0'))) throw new Error('Logout must clear the session cookie');
     console.log('✅ GitHub sign-in correct!');
 
+    // 10e. The author chooses how long a review is kept, within the server's maximum
+    console.log('\n--- Test 10e: Per-review lifetime ---');
+    const { reviewLifetime } = await (await fetch(`${BASE_URL}/spec`)).json();
+    if (!(reviewLifetime?.defaultHours > 0) || !(reviewLifetime?.maxHours >= reviewLifetime.defaultHours)) throw new Error(`/spec has no usable reviewLifetime: ${JSON.stringify(reviewLifetime)}`);
+    const HOUR = 3600000;
+    const keptHours = async (ttlHours?: number) => {
+      const created = await (await fetch(`${BASE_URL}/v1/reviews`, { method: 'POST', headers: auth, body: JSON.stringify({ diff: SAMPLE_DIFF, options: { provider: 'mock', ...(ttlHours !== undefined && { ttlHours }) } }) })).json();
+      let got: any;
+      for (let i = 0; i < 40 && got?.status !== 'done'; i++) {
+        await new Promise((r) => setTimeout(r, 200));
+        got = await (await fetch(`${BASE_URL}/v1/reviews/${created.jobId}`, { headers: auth })).json();
+      }
+      if (got?.status !== 'done' || typeof got.expiresAt !== 'number') throw new Error(`No expiry on a finished review: ${JSON.stringify(got).slice(0, 200)}`);
+      return { hours: Math.round((got.expiresAt - Date.now()) / HOUR), usage: got.usage };
+    };
+    const wanted = Math.min(3, reviewLifetime.maxHours);
+    const chosen = await keptHours(wanted);
+    if (chosen.hours < wanted - 1 || chosen.hours > wanted) throw new Error(`Asked for ${wanted} hours, kept ${chosen.hours}`);
+    const tooLong = await keptHours(reviewLifetime.maxHours * 10);
+    if (tooLong.hours < reviewLifetime.maxHours - 1 || tooLong.hours > reviewLifetime.maxHours) throw new Error(`A request over the maximum was kept ${tooLong.hours} hours, not ${reviewLifetime.maxHours}`);
+    const unchosen = await keptHours();
+    if (Math.abs(unchosen.hours - reviewLifetime.defaultHours) > 1) throw new Error(`No choice kept ${unchosen.hours} hours, not the default ${reviewLifetime.defaultHours}`);
+    if (!unchosen.usage.cacheHit) throw new Error('The lifetime must not split the cache: the same diff should be a cache hit');
+    console.log('✅ Each review keeps its own lifetime, capped at the maximum');
+
     // 10d. Reviews survive a restart when the store lives in Redis (a fake Upstash here)
     console.log('\n--- Test 10d: Reviews and comments survive a restart (Redis store) ---');
     const fakeRedis = await startFakeRedis();

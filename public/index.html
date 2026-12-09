@@ -118,6 +118,14 @@
               <input type="number" id="max-findings" value="100" min="1" max="1000">
             </div>
 
+            <div class="field">
+              <label for="ttl">Keep this review for</label>
+              <select id="ttl" aria-describedby="ttl-help">
+                <option value="">The server's default</option>
+              </select>
+              <p class="hint" id="ttl-help">After that, its link stops working and its comments are deleted.</p>
+            </div>
+
             <div class="field" id="name-field">
               <label for="author-name">Your name on comments</label>
               <input type="text" id="author-name" maxlength="40" autocomplete="nickname" placeholder="Guest">

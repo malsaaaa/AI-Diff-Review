@@ -19,7 +19,7 @@ Asynchronous job scheduling is managed by a custom FIFO execution queue which li
    - **Free-tier limits**: on Groq's free tier a large diff can take several minutes, and the daily allowance can run out. For anything beyond a demo, use a paid key or another host.
 
 ## Verification of Cross-Cutting Behaviors
-All of this runs with `npm test` (71 unit tests plus the integration suite) and on every push in GitHub Actions. The integration suite in `src/test/integration.ts` verifies the main requirements:
+All of this runs with `npm test` (74 unit tests plus the integration suite) and on every push in GitHub Actions. The integration suite in `src/test/integration.ts` verifies the main requirements:
 - **Auth & Spec**: Verified that `/spec` and `/health` are public, and all `/v1/*` routes block missing or wrong tokens with a `401` status.
 - **Comments**: Saved comments are validated (line key, 1 to 2000 characters), signed "Guest" when anonymous, returned with the review, and the diff is only returned when `?include=diff` is asked for.
 - **Surviving a restart**: With a fake Upstash Redis server, a review and its comment are written, the server process is killed and started again with an empty disk, and the review, diff and comment are read back. Unit tests cover the Redis layer: write, replace, delete, size-limited batches, and failures.
@@ -33,7 +33,7 @@ Further unit tests cover the Rules reviewer and `review-ignore` comments, SARIF 
 
 ## Beyond the Requirements
 - **Web dashboard**: a flat diff viewer with a file tree, split and unified views, light and dark themes, a whitespace toggle, and "Viewed" checkboxes. Findings stream in as comments under their lines, with a suggested fix and code.
-- **Shared reviews**: you can comment and reply on any line. Comments are saved on the server with the review, and "Copy link" gives a link (`/#review=<id>`) that reopens the review with all comments. Reviews and comments are kept for 24 hours by default (`REVIEW_TTL_HOURS` changes it). With the Redis store on they survive deploys and restarts; with the file store, Render's free plan clears them on every deploy.
+- **Shared reviews**: you can comment and reply on any line. Comments are saved on the server with the review, and "Copy link" gives a link (`/#review=<id>`) that reopens the review with all comments. The person making a review chooses how long it is kept (1 hour to 30 days, from a "Keep this review for" menu or `options.ttlHours`); the default is 24 hours (`REVIEW_TTL_HOURS`) and the longest allowed is `REVIEW_MAX_TTL_HOURS`. With the Redis store on they survive deploys and restarts; with the file store, Render's free plan clears them on every deploy.
 - **Pull request links**: paste `github.com/owner/repo/pull/12` and the browser loads that public PR's diff from GitHub's API. This is limited to public repos and GitHub's 60 requests an hour per network, and the page shows a countdown when that limit is hit.
 - **Sign in with GitHub** (optional): an OAuth flow that replaces the token in the dashboard. Only usernames in `GITHUB_ALLOWED_USERS` may sign in, the session is a signed cookie that survives restarts, and GitHub's own token is discarded after the username is read.
 - **SARIF 2.1.0 output**: `GET /v1/reviews/:jobId?format=sarif` for GitHub code scanning.

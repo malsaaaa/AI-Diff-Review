@@ -10,6 +10,7 @@ import { authRouter, getSessionLogin, isSameOrigin } from './github-auth.js';
 import { queue } from './queue.js';
 import { isValidUnifiedDiff } from './diff-parser.js';
 import { toSarif } from './sarif.js';
+import { reviewTtlMs, maxTtlHours, chooseTtlHours, jobTtlMs } from './config.js';
 import { ReviewOptions, Job } from './types.js';
 
 dotenv.config();
@@ -171,7 +172,8 @@ app.get('/health', (req: Request, res: Response) => {
 });
 
 app.get('/spec', (req: Request, res: Response) => {
-  res.status(200).json(SPEC);
+  // Read per request so the dashboard offers exactly the lifetimes this server accepts.
+  res.status(200).json({ ...SPEC, reviewLifetime: { defaultHours: reviewTtlMs() / 3600000, maxHours: maxTtlHours() } });
 });
 
 // Protected V1 Routes
@@ -198,7 +200,7 @@ app.post('/v1/reviews', rateLimitMiddleware, (req: Request, res: Response) => {
     ? Math.min(options.maxFindings, MAX_FINDINGS_CAP)
     : 100;
 
-  const reviewOptions: ReviewOptions = { provider, maxFindings };
+  const reviewOptions: ReviewOptions = { provider, maxFindings, ttlHours: chooseTtlHours(options?.ttlHours) };
 
   // Calculate Request Body Hash for Idempotency and Caching checks
   const bodyHash = crypto.createHash('sha256').update(JSON.stringify(req.body)).digest('hex');
@@ -300,6 +302,8 @@ app.get('/v1/reviews/:jobId', (req: Request, res: Response) => {
   } else if (job.status === 'failed') {
     responseBody.error = job.error;
   }
+  // When the review will be deleted. Only known once it has finished, because the clock starts then.
+  if (job.status === 'done' || job.status === 'failed') responseBody.expiresAt = job.updatedAt + jobTtlMs(job.options.ttlHours);
 
   res.status(200).json(responseBody);
 });

@@ -29,6 +29,8 @@ export interface JobUsage {
 export interface ReviewOptions {
   provider: Provider;
   maxFindings: number;
+  /** How long the finished review is kept, in hours. Absent on reviews saved before this was a choice. */
+  ttlHours?: number;
 }
 
 export interface SSEEvent {

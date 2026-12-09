@@ -3,12 +3,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { reviewTtlMs } from './config.js';
+import { jobTtlMs } from './config.js';
 import { RedisPersistence, Changes } from './redis-persistence.js';
 import { Job, IdempotencyRecord, Finding, ReviewOptions, JobUsage, SSEEvent, ReviewComment } from './types.js';
 
 export function getRequestHash(diff: string, options: ReviewOptions): string {
-  const content = JSON.stringify({ diff, options });
+  const { ttlHours, ...sameResult } = options; // how long a review is kept does not change what it finds, so it must not split the cache
+  const content = JSON.stringify({ diff, options: sameResult });
   return crypto.createHash('sha256').update(content).digest('hex');
 }
 
@@ -157,18 +158,17 @@ export class DataStore extends EventEmitter {
     }
   }
 
-  // Finished jobs older than the TTL (REVIEW_TTL_HOURS, 24 by default), or beyond the newest MAX_JOBS, are dropped along with their idempotency keys.
+  // Finished jobs older than their own lifetime (chosen per review; REVIEW_TTL_HOURS, 24 by default, when not chosen), or beyond the newest MAX_JOBS, are dropped along with their idempotency keys.
   private static readonly MAX_JOBS = 500;
 
   private evict() {
     const now = Date.now();
-    const ttlMs = reviewTtlMs();
     const finished = [...this.jobs.values()]
       .filter((j) => j.status === 'done' || j.status === 'failed')
       .sort((a, b) => b.updatedAt - a.updatedAt);
     let changed = false;
     finished.forEach((job, i) => {
-      if (i < DataStore.MAX_JOBS && now - job.updatedAt < ttlMs) return;
+      if (i < DataStore.MAX_JOBS && now - job.updatedAt < jobTtlMs(job.options.ttlHours)) return;
       this.jobs.delete(job.jobId);
       this.dirtyJobs.delete(job.jobId);
       this.deletedJobs.add(job.jobId);

@@ -71,7 +71,7 @@ UPSTASH_REDIS_REST_URL=https://your-database.upstash.io
 UPSTASH_REDIS_REST_TOKEN=the-rest-token
 ```
 
-With both set, reviews, comments and idempotency keys are stored in Redis, and `data-store.json` is not used. `REVIEW_TTL_HOURS` still decides when old reviews are deleted. If Redis cannot be reached at startup, the service still starts (empty) and logs the error, and it retries saving every few seconds. Upstash's free plan has monthly request and storage caps, so check its current limits.
+With both set, reviews, comments and idempotency keys are stored in Redis, and `data-store.json` is not used. Each review is still deleted when its own lifetime ends. If Redis cannot be reached at startup, the service still starts (empty) and logs the error, and it retries saving every few seconds. Upstash's free plan has monthly request and storage caps, so check its current limits.
 
 To run it in Docker instead:
 
@@ -144,7 +144,7 @@ curl -X POST http://localhost:3000/v1/reviews \
   }'
 ```
 
-`options` is optional. `provider` is `mock` (the Rules reviewer, the default) or `llm` (the AI model). `maxFindings` caps how many findings come back.
+`options` is optional. `provider` is `mock` (the Rules reviewer, the default) or `llm` (the AI model). `maxFindings` caps how many findings come back. `ttlHours` is how long the finished review (and its comments) is kept; leave it out for the default, and anything above the server maximum is lowered to it.
 
 A finding looks like this:
 
@@ -172,7 +172,7 @@ A job's `status` goes `queued`, `running`, then `done` or `failed`. `usage` repo
 
 **Errors:** `400` bad JSON, `401` missing or wrong token, `404` unknown job, `409` same `Idempotency-Key` with a different body, `413` body over 1 MiB, `422` not a valid diff or comment, `429` more than 30 submissions a minute.
 
-Reviews and their comments are kept for 24 hours by default, up to 200 comments per review. Set `REVIEW_TTL_HOURS` (for example `168` for a week) to keep them longer; at most the 500 newest reviews are kept, and each stores its whole diff. Hosts that wipe the disk on restart (Render's free plan does) clear them sooner, whatever the setting, unless you keep them in Redis (next section).
+Whoever makes a review chooses how long it is kept: the "Keep this review for" menu on the dashboard, or `options.ttlHours` in the API. The menu offers 1 hour, 1 day, 7 days and 30 days, up to the server maximum. `REVIEW_TTL_HOURS` is what is used when nobody chooses (24 hours if unset), and `REVIEW_MAX_TTL_HOURS` is the longest anyone may choose (720, which is 30 days, if unset). "Copy link" shows the date the review will be deleted. Each review holds up to 200 comments; at most the 500 newest reviews are kept whatever their lifetime, and each stores its whole diff. Hosts that wipe the disk on restart (Render's free plan does) clear them sooner, whatever the setting, unless you keep them in Redis (next section).
 
 **Limits:** 1 MiB per request, 4 jobs running at once, 30 submissions per minute per IP.
 
