@@ -351,6 +351,14 @@ function noteFor(f, withLocation) {
   if (withLocation) meta.append(`, ${f.path} line ${f.line}`);
 
   note.append(title, meta);
+  if (f.suggestion) {
+    const fix = document.createElement('div');
+    fix.className = 'note-fix';
+    const label = document.createElement('strong');
+    label.textContent = 'Suggested fix: ';
+    fix.append(label, f.suggestion);
+    note.append(fix);
+  }
   if (withLocation && f.evidence) {
     const pre = document.createElement('pre');
     pre.textContent = f.evidence;

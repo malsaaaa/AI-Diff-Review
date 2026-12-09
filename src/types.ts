@@ -12,6 +12,8 @@ export interface Finding {
   category: Category;
   title: string;
   evidence: string;
+  /** How to fix it. Set by the rules reviewer; the llm reviewer does not provide one yet. */
+  suggestion?: string;
 }
 
 export interface JobUsage {

@@ -73,7 +73,7 @@ if (job.usage?.failedChunks) {
 // 4. Annotations work everywhere, including fork PRs where the token is read-only.
 for (const f of findings) {
   const kind = RANK[f.severity] >= RANK.high ? 'error' : f.severity === 'medium' ? 'warning' : 'notice';
-  console.log(`::${kind} file=${escapeProp(f.path)},line=${f.line},title=${escapeProp(`${f.ruleId} ${f.title}`)}::${escapeData(f.evidence)}`);
+  console.log(`::${kind} file=${escapeProp(f.path)},line=${f.line},title=${escapeProp(`${f.ruleId} ${f.title}`)}::${escapeData(f.suggestion ? `${f.evidence}\nSuggested fix: ${f.suggestion}` : f.evidence)}`);
 }
 
 // 5. Post one inline review per commit.
@@ -94,7 +94,7 @@ if (findings.length) {
           path: f.path,
           line: f.line,
           side: 'RIGHT',
-          body: `**${f.severity.toUpperCase()} · ${f.title}** (\`${f.ruleId}\`)\n\n\`\`\`\n${f.evidence.replace(/^\+/, '')}\n\`\`\``,
+          body: `**${f.severity.toUpperCase()} · ${f.title}** (\`${f.ruleId}\`)\n\n\`\`\`\n${f.evidence.replace(/^\+/, '')}\n\`\`\`${f.suggestion ? `\n\n**Suggested fix:** ${f.suggestion}` : ''}`,
         })),
       }),
     });

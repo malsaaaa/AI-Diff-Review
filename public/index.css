@@ -231,6 +231,13 @@ code { font-family: var(--mono); font-size: 0.9em; }
 }
 .note-meta .sev-name { color: var(--sev); font-weight: 600; }
 
+.note-fix {
+  margin-top: 0.375rem;
+  font-size: 0.875rem;
+  max-width: 40rem;
+}
+.note-fix strong { font-weight: 600; }
+
 .note pre {
   margin: 0.375rem 0 0;
   white-space: pre-wrap;

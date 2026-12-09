@@ -23,6 +23,7 @@ export function toSarif(findings: Finding[]) {
             rules: [...rules.values()].map((f) => ({
               id: f.ruleId,
               shortDescription: { text: f.title },
+              ...(f.suggestion && { help: { text: f.suggestion } }),
               properties: { category: f.category, severity: f.severity },
             })),
           },
@@ -30,7 +31,7 @@ export function toSarif(findings: Finding[]) {
         results: findings.map((f) => ({
           ruleId: f.ruleId,
           level: LEVEL[f.severity],
-          message: { text: f.title },
+          message: { text: f.suggestion ? `${f.title}. ${f.suggestion}` : f.title },
           locations: [
             {
               physicalLocation: {

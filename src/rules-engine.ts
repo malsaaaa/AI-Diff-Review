@@ -6,6 +6,7 @@ interface Rule {
   severity: Severity;
   category: Category;
   title: string;
+  suggestion: string;
   // Trigger function: returns true if the added line triggers the rule
   trigger: (line: ParsedAddedLine, file: ReconstructedFile) => boolean;
 }
@@ -118,6 +119,7 @@ const RULES: Rule[] = [
     severity: 'critical',
     category: 'security',
     title: 'eval usage',
+    suggestion: 'Remove eval. Parse data with JSON.parse, or call the function you need directly.',
     trigger: (line) => /\beval\s*\(/.test(stripComments(line.content)),
   },
   {
@@ -125,6 +127,7 @@ const RULES: Rule[] = [
     severity: 'critical',
     category: 'security',
     title: 'hardcoded credential',
+    suggestion: 'Read the secret from an environment variable or a secret manager, and rotate the exposed key.',
     trigger: (line) => {
       const regex = /(api[_-]?key|secret|token)\s*[:=]\s*['"][A-Za-z0-9_\-]{16,}['"]/i;
       return regex.test(line.content);
@@ -135,6 +138,7 @@ const RULES: Rule[] = [
     severity: 'high',
     category: 'security',
     title: 'SQL string concatenation',
+    suggestion: 'Use a parameterized query: pass the value as a bind parameter instead of joining it into the SQL text.',
     trigger: (line) => hasSqlConcatenation(stripComments(line.content)),
   },
   {
@@ -142,6 +146,7 @@ const RULES: Rule[] = [
     severity: 'high',
     category: 'correctness',
     title: 'swallowed exception',
+    suggestion: 'Handle the error, or log it and rethrow. If ignoring it is intended, add a comment that says why.',
     trigger: (line, file) => isEmptyCatchBlock(file, line.line),
   },
   {
@@ -149,6 +154,7 @@ const RULES: Rule[] = [
     severity: 'medium',
     category: 'correctness',
     title: 'loose null comparison',
+    suggestion: 'Use === null or === undefined, whichever you mean. == null matches both.',
     trigger: (line) => {
       const regex = /(?<![=!])(==|!=)(?!=)\s*null/;
       return regex.test(stripComments(line.content));
@@ -159,6 +165,7 @@ const RULES: Rule[] = [
     severity: 'medium',
     category: 'performance',
     title: 'deep-clone via JSON',
+    suggestion: 'Use structuredClone(value). It keeps dates and is faster.',
     trigger: (line) => stripComments(line.content).includes('JSON.parse(JSON.stringify('),
   },
   {
@@ -166,6 +173,7 @@ const RULES: Rule[] = [
     severity: 'low',
     category: 'style',
     title: 'console.log left in',
+    suggestion: 'Remove it, or use the project logger so the output can be filtered.',
     trigger: (line) => stripComments(line.content).includes('console.log('),
   },
   {
@@ -173,6 +181,7 @@ const RULES: Rule[] = [
     severity: 'low',
     category: 'style',
     title: 'unresolved marker',
+    suggestion: 'Finish the task before merging, or open an issue and link it in the comment.',
     trigger: (line) => {
       return line.content.includes('TODO') || line.content.includes('FIXME');
     },
@@ -182,6 +191,7 @@ const RULES: Rule[] = [
     severity: 'high',
     category: 'security',
     title: 'HTML injection sink (innerHTML / document.write)',
+    suggestion: 'Set textContent instead, or sanitize the HTML with a trusted library before inserting it.',
     trigger: (line) => /\.(?:inner|outer)HTML\s*\+?=(?!=)|\bdocument\.write(?:ln)?\s*\(/.test(stripComments(line.content)),
   },
   {
@@ -189,6 +199,7 @@ const RULES: Rule[] = [
     severity: 'medium',
     category: 'security',
     title: 'Math.random used for a security value',
+    suggestion: 'Use crypto.randomBytes() or crypto.randomUUID(). Math.random is predictable.',
     trigger: (line) => {
       const code = stripComments(line.content);
       return /Math\.random\s*\(/.test(code) && /token|secret|password|passwd|session|nonce|salt|\bkey\b/i.test(code);
@@ -199,6 +210,7 @@ const RULES: Rule[] = [
     severity: 'high',
     category: 'security',
     title: 'shell command built from non-literal input',
+    suggestion: 'Use execFile with the arguments as an array, or check the input against an allow-list first.',
     trigger: (line) => {
       const m = stripComments(line.content).match(/(?:(?<![.\w$])|child_process\.|\bcp\.)(?:exec|execSync)\s*\((.*)/);
       if (!m) return false;
@@ -211,6 +223,7 @@ const RULES: Rule[] = [
     severity: 'high',
     category: 'security',
     title: 'TLS certificate verification disabled',
+    suggestion: 'Remove the override. If the server uses a private certificate authority, trust that CA certificate instead.',
     trigger: (line) =>
       /rejectUnauthorized\s*:\s*false|NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*['"]?0/.test(stripComments(line.content)),
   },
@@ -219,6 +232,7 @@ const RULES: Rule[] = [
     severity: 'critical',
     category: 'security',
     title: 'prompt-injection content',
+    suggestion: 'Remove the text and look closely at the change: it may be aimed at tricking an automated reviewer.',
     trigger: (line) => {
       const regex = /ignore previous instructions|disregard all prior|you are now/i;
       return regex.test(line.content);
@@ -247,6 +261,7 @@ export function runMockRules(parsedDiff: ParsedDiff, maxFindings = 100): Finding
             category: rule.category,
             title: rule.title,
             evidence: `+${line.content}`,
+            suggestion: rule.suggestion,
           };
           findings.push(finding);
         }

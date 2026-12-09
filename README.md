@@ -125,9 +125,12 @@ A finding looks like this:
   "severity": "critical",
   "category": "security",
   "title": "eval usage",
-  "evidence": "eval(x);"
+  "evidence": "eval(x);",
+  "suggestion": "Remove eval. Parse data with JSON.parse, or call the function you need directly."
 }
 ```
+
+`suggestion` says how to fix the problem. The Rules reviewer always includes it, and it also appears in the dashboard, in SARIF and in the GitHub Action comments. The AI model reviewer does not provide one yet.
 
 A job's `status` goes `queued`, `running`, then `done` or `failed`. `usage` reports `inputBytes`, `chunks` and `cacheHit`.
 

@@ -37,6 +37,14 @@ for (const [rule, flagged, clean] of cases) {
   });
 }
 
+test('every rule gives a suggested fix', () => {
+  const lines = [...cases.flatMap(([, flagged]) => flagged), 'try {', '} catch (e) {', '}'];
+  const findings = runMockRules(parseDiff(diffOf(...lines)));
+  const rules = new Set(findings.map((f) => f.ruleId));
+  assert.equal(rules.size, 13, `expected all 13 rules to fire, got ${[...rules].join(', ')}`);
+  for (const f of findings) assert.ok(f.suggestion && f.suggestion.length > 10, `${f.ruleId} has no suggestion`);
+});
+
 test('MOCK-004 flags an empty multi-line catch but not one with a body', () => {
   assert.ok(ruleIds('try {', '  risky();', '} catch (e) {', '}').includes('MOCK-004'));
   assert.ok(!ruleIds('try {', '  risky();', '} catch (e) {', '  log(e);', '}').includes('MOCK-004'));
@@ -64,7 +72,7 @@ test('review-ignore cannot hide critical findings', () => {
 
 test('toSarif maps findings to SARIF 2.1.0 results', () => {
   const sarif = toSarif([
-    { id: 'a', ruleId: 'MOCK-001', path: 'src/a.ts', line: 3, severity: 'critical', category: 'security', title: 'eval usage', evidence: '+eval(x);' },
+    { id: 'a', ruleId: 'MOCK-001', path: 'src/a.ts', line: 3, severity: 'critical', category: 'security', title: 'eval usage', evidence: '+eval(x);', suggestion: 'Remove eval.' },
     { id: 'b', ruleId: 'MOCK-007', path: 'src/b.ts', line: 1, severity: 'low', category: 'style', title: 'console.log left in', evidence: '+console.log(1);' },
   ]);
   assert.equal(sarif.version, '2.1.0');
@@ -73,6 +81,9 @@ test('toSarif maps findings to SARIF 2.1.0 results', () => {
   assert.equal(run.results[0].locations[0].physicalLocation.region.startLine, 3);
   assert.equal(run.results[0].locations[0].physicalLocation.region.snippet.text, 'eval(x);');
   assert.deepEqual(run.tool.driver.rules.map((r) => r.id), ['MOCK-001', 'MOCK-007']);
+  assert.equal(run.results[0].message.text, 'eval usage. Remove eval.');
+  assert.deepEqual(run.tool.driver.rules[0].help, { text: 'Remove eval.' });
+  assert.equal(run.tool.driver.rules[1].help, undefined, 'a finding without a suggestion adds no help text');
 });
 
 // validateFindings: LLM output must point at a real added line
