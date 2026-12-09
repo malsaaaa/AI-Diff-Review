@@ -3,7 +3,8 @@
 ## Service Information
 - **Base URL**: `https://ai-diff-review-c8pe.onrender.com`
 - **Bearer Token**: provided separately by the author (needed for all `/v1/*` routes)
-- **Repository URL**: `https://github.com/malsaaaa/ai-diff-review`
+- **Repository URL**: `https://github.com/malsaaaa/AI-Diff-Review`
+- **Dashboard**: the Base URL itself serves a web page where you paste a diff and watch findings appear under the lines they are about.
 
 ## Architecture
 The service is built on Node.js and TypeScript, utilizing Express for the HTTP layer. State (jobs, findings, idempotency keys, and caches) is kept in an in-memory data store that automatically persists as JSON to `data-store.json` using debounced background writes.
@@ -12,19 +13,34 @@ Asynchronous job scheduling is managed by a custom FIFO execution queue which li
 ## Provider Design
 1. **Mock Provider**: A deterministic, comment-aware rules engine parsing hunk headers to reconstruct target files. It evaluates the exact regex patterns (using lookarounds to prevent false positives on strict comparisons) and runs comment-stripping to reliably detect multi-line empty catch blocks and ignore triggers in comments.
 2. **LLM Provider**: Uses raw HTTP fetches against any OpenAI-compatible chat completions API (Groq with `openai/gpt-oss-20b` by default, configurable with `LLM_BASE_URL` and `LLM_MODEL`) in JSON mode. Every finding is validated against the added lines of the diff, so invented locations are dropped. It fails gracefully with clear error statuses if credentials are missing or the API is unreachable.
+   - **Chunking and pacing**: LLM diffs are split on file boundaries into small chunks (about 6 KiB, `LLM_CHUNK_BYTES`), because free API tiers limit tokens per minute. Each call retries up to four times on timeouts, network errors, 429 and 5xx responses, honoring `Retry-After`.
+   - **Second pass and partial results**: chunks that still fail get one more pass after a pause. If some chunks never succeed, the job still finishes with the findings it has and reports `usage.failedChunks`. Partial results are never cached. If every chunk fails, the job fails.
+   - **Fail fast on quota**: a "tokens per day" error, or a `Retry-After` longer than 60 seconds, is not retried, so a spent daily quota fails in seconds with the host's own message.
+   - **Free-tier limits**: on Groq's free tier a large diff can take several minutes, and the daily allowance can run out. For anything beyond a demo, use a paid key or another host.
 
 ## Verification of Cross-Cutting Behaviors
-We verified all major requirements using an automated integration test suite in `src/test/integration.ts`:
+All of this runs with `npm test` (58 unit tests plus the integration suite) and on every push in GitHub Actions. The integration suite in `src/test/integration.ts` verifies the main requirements:
 - **Auth & Spec**: Verified that `/spec` and `/health` are public, and all `/v1/*` routes block missing or wrong tokens with a `401` status.
 - **Idempotency**: Checked that duplicate keys with identical bodies yield the same `jobId`, while mismatched bodies yield a `409` conflict.
 - **Caching**: Confirmed that byte-identical diffs/options avoid reprocessing, returning a completed state instantly with `"cacheHit": true`.
-- **Chunking**: Generated a 300+ KiB diff split across 10 files. Verified that it parses into exactly 5 chunks of ≤64 KiB split cleanly on file boundaries.
+- **Chunking**: Generated a 300+ KiB diff split across 10 files. Verified that the Rules reviewer parses it into exactly 5 chunks of ≤64 KiB split cleanly on file boundaries.
 - **SSE Streaming & Replay**: Validated that connecting to active streams yields sequential events (`status`, `finding`, `done`), and connecting to finished streams replays the identical event sequence before closing.
+
+Further unit tests cover the Rules reviewer and `review-ignore` comments, SARIF output, and the LLM provider against stubbed responses. A fake OpenAI-compatible server tests the LLM chunking end to end: one failed chunk keeps the other findings, a chunk that recovers on the second pass gives a complete result, partial results are not cached, a daily quota fails fast, and a complete result is cached.
+
+## Beyond the Requirements
+- **Web dashboard**: paste a diff, pick the reviewer, and findings stream in under their lines.
+- **SARIF 2.1.0 output**: `GET /v1/reviews/:jobId?format=sarif` for GitHub code scanning.
+- **GitHub Action** (`action.yml`): reviews a pull request's diff, adds annotations and one inline review per commit, and can fail the check by severity (`fail-on`).
+- **Docker**: a multi-stage `Dockerfile` for deployment.
+- **Hardening**: constant-time token comparison, rate limiting, eviction of old jobs, graceful shutdown that saves state, and jobs interrupted by a restart marked as failed.
 
 ## AI Tools & Design Decisions
 - **AI Tools Used**: Gemini 3.5 Flash via Antigravity.
 - **Rejected AI Suggestion & Why**: The AI initially suggested installing `better-sqlite3` or `sqlite3` for persistence. I rejected this because compile-time binary dependencies frequently fail or have compatibility issues on Windows dev systems. A lightweight, atomic, file-backed JSON store provides the same stability and persistence guarantees with zero native compilation risks and absolute cross-platform reliability.
 - **Next Steps (With More Time)**:
   - Add request tracing/correlation IDs for debugging across async loops.
-  - Implement a persistent database like PostgreSQL or Redis for distributed scale.
+  - Implement a persistent database like PostgreSQL or Redis for distributed scale. On the free Render instance the JSON file is lost on every deploy.
+  - Use a paid LLM key or a self-hosted model. The free tier's per-minute and daily token limits are the main constraint on large diffs.
+  - Replace the single shared bearer token with per-user keys that can be revoked.
   - Set up horizontal auto-scaling and separate worker threads/microservices for CPU-bound mock scanning and network-bound LLM processing.
