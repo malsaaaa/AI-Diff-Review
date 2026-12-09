@@ -253,6 +253,10 @@ input[type="number"] { max-width: 7rem; }
 .paste { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); min-height: 32rem; }
 .paste-head { display: flex; justify-content: space-between; align-items: baseline; padding: 0.5rem 0.75rem; border-bottom: 1px solid var(--border); font-weight: 500; }
 .paste-actions { display: flex; gap: 0.75rem; font-weight: 400; }
+.pr-row { display: flex; align-items: center; gap: 0.5rem; padding: 0.5rem 0.75rem; border-bottom: 1px solid var(--border); }
+.pr-row label { color: var(--muted); white-space: nowrap; }
+.pr-row input { flex: 1; min-width: 0; }
+.pr-status { margin: 0; padding: 0.375rem 0.75rem; border-bottom: 1px solid var(--border); font-size: 0.8125rem; }
 
 #diff-input {
   flex: 1;

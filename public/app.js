@@ -134,6 +134,10 @@ function init() {
     $('diff-input').value = SAMPLE_DIFF;
     $('diff-input').focus();
   });
+  $('load-pr-btn').addEventListener('click', loadPullRequest);
+  $('pr-link').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); loadPullRequest(); }
+  });
   $('clear-diff-btn').addEventListener('click', () => {
     $('diff-input').value = '';
     $('diff-input').focus();
@@ -172,6 +176,41 @@ function init() {
   $('review-form').addEventListener('submit', handleSubmit);
   renderTree();
   openFromHash();
+}
+
+// Accepts https://github.com/owner/repo/pull/12 (with or without a trailing path) or owner/repo#12.
+function parsePullRequest(text) {
+  const m = text.trim().match(/^(?:https?:\/\/)?(?:www\.)?github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)(?:[/?#].*)?$/i)
+    || text.trim().match(/^([\w.-]+)\/([\w.-]+)#(\d+)$/);
+  return m ? { owner: m[1], repo: m[2], number: m[3] } : null;
+}
+
+// The browser asks GitHub directly (api.github.com allows this), so no token or server is involved.
+// shortcut: public repos only and GitHub's 60 requests an hour per IP; a private repo needs sign-in, which does not exist yet.
+async function loadPullRequest() {
+  const status = $('pr-status');
+  const say = (text, state = 'queued') => { status.hidden = !text; status.textContent = text; status.dataset.state = state; };
+  const pr = parsePullRequest($('pr-link').value);
+  if (!pr) return say('Paste a pull request link such as github.com/owner/repo/pull/12.', 'failed');
+
+  $('load-pr-btn').disabled = true;
+  say('Loading the diff from GitHub.');
+  try {
+    const res = await fetch(`https://api.github.com/repos/${pr.owner}/${pr.repo}/pulls/${pr.number}`, {
+      headers: { Accept: 'application/vnd.github.v3.diff' },
+    });
+    if (res.status === 404) return say('GitHub could not find that pull request. Only public repositories work.', 'failed');
+    if (res.status === 403 || res.status === 429) return say('GitHub is limiting requests from your network (60 an hour). Try again later.', 'failed');
+    if (!res.ok) return say(`GitHub answered ${res.status}. The diff may be too large to load this way.`, 'failed');
+    const diff = await res.text();
+    if (new Blob([diff]).size > 1048576) return say('That diff is over the 1 MiB limit, so it cannot be reviewed.', 'failed');
+    $('diff-input').value = diff;
+    say(`Loaded ${pr.owner}/${pr.repo}#${pr.number}. Press Review diff.`, 'done');
+  } catch (err) {
+    say(`Could not reach GitHub: ${err.message}`, 'failed');
+  } finally {
+    $('load-pr-btn').disabled = false;
+  }
 }
 
 const setHash = (id) => history.replaceState(null, '', id ? `#review=${id}` : location.pathname + location.search);

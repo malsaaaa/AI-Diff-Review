@@ -40,7 +40,7 @@ LLM_API_KEY=your-llm-api-key
 npm run dev
 ```
 
-Open http://localhost:3000, paste a diff (or click "Try a sample") and press "Review diff". To get a diff from your own code, run `git diff`.
+Open http://localhost:3000, paste a diff (or click "Try a sample") and press "Review diff". You can also paste a link to a public GitHub pull request, such as `github.com/owner/repo/pull/12`, and press "Load diff". Private repositories do not work, and GitHub allows 60 of these loads an hour per network. To get a diff from your own code, run `git diff`.
 
 To run it in Docker instead:
 

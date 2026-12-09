@@ -71,6 +71,12 @@
                 <button type="button" class="link-btn" id="clear-diff-btn">Clear</button>
               </span>
             </div>
+            <div class="pr-row">
+              <label for="pr-link">Pull request</label>
+              <input type="text" id="pr-link" autocomplete="off" spellcheck="false" placeholder="github.com/owner/repo/pull/12">
+              <button type="button" class="btn" id="load-pr-btn">Load diff</button>
+            </div>
+            <p class="state pr-status" id="pr-status" role="status" hidden></p>
             <textarea id="diff-input" spellcheck="false" placeholder="Paste the output of git diff here." required></textarea>
           </div>
 
