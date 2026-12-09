@@ -6,3 +6,4 @@ data-store.json.tmp
 *.log
 .DS_Store
 .claude/
+.impeccable/
