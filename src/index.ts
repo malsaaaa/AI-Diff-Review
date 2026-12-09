@@ -399,18 +399,21 @@ app.get('/v1/reviews/:jobId/stream', (req: Request, res: Response) => {
   });
 });
 
-// Start Server
-const server = app.listen(Number(PORT), '0.0.0.0', () => {
-  console.log(`AI Diff Review Service listening on port ${PORT}`);
-  console.log(`Health Check: http://localhost:${PORT}/health`);
-  console.log(`Service Spec: http://localhost:${PORT}/spec`);
+// Start Server, once stored reviews are loaded
+let server: ReturnType<typeof app.listen> | undefined;
+store.ready.then(() => {
+  server = app.listen(Number(PORT), '0.0.0.0', () => {
+    console.log(`AI Diff Review Service listening on port ${PORT}`);
+    console.log(`Health Check: http://localhost:${PORT}/health`);
+    console.log(`Service Spec: http://localhost:${PORT}/spec`);
+  });
 });
 
 // shortcut: running jobs are not drained; they are marked failed on next start. Upgrade if jobs get long.
 for (const sig of ['SIGTERM', 'SIGINT'] as const) {
-  process.on(sig, () => {
-    server.close();
-    store.flush();
+  process.on(sig, async () => {
+    server?.close();
+    await store.flush();
     process.exit(0);
   });
 }

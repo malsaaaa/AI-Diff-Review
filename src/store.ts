@@ -4,6 +4,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { reviewTtlMs } from './config.js';
+import { RedisPersistence, Changes } from './redis-persistence.js';
 import { Job, IdempotencyRecord, Finding, ReviewOptions, JobUsage, SSEEvent, ReviewComment } from './types.js';
 
 export function getRequestHash(diff: string, options: ReviewOptions): string {
@@ -15,47 +16,66 @@ export class DataStore extends EventEmitter {
   private jobs = new Map<string, Job>();
   private idempotencyKeys = new Map<string, IdempotencyRecord>();
   private filePath: string;
+  // With UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN set, jobs live in Redis (they survive a redeploy); otherwise in a file.
+  private redis = RedisPersistence.fromEnv();
+  /** Resolves once stored jobs are loaded. Wait for it before serving requests. */
+  public readonly ready: Promise<void>;
+
+  // What changed since the last save, so Redis only gets the jobs that were touched.
+  private dirtyJobs = new Set<string>();
+  private deletedJobs = new Set<string>();
+  private dirtyIdem = new Set<string>();
+  private deletedIdem = new Set<string>();
 
   constructor() {
     super();
     this.filePath = path.join(process.cwd(), 'data-store.json');
-    this.load();
-    this.evict();
+    this.ready = (this.redis ? this.loadFromRedis() : Promise.resolve(this.loadFromFile())).then(() => this.evict());
     setInterval(() => this.evict(), 60 * 60 * 1000).unref();
   }
 
-  private load() {
+  private loadFromFile() {
     try {
-      if (fs.existsSync(this.filePath)) {
-        const raw = fs.readFileSync(this.filePath, 'utf-8');
-        const data = JSON.parse(raw);
-        if (data.jobs) {
-          for (const key of Object.keys(data.jobs)) {
-            const job: Job = data.jobs[key];
-            // A job that was queued/running when the process died will never finish: fail it so clients stop polling.
-            if (job.status === 'queued' || job.status === 'running') {
-              const error = { code: 'interrupted', message: 'Service restarted before this job finished. Please resubmit.' };
-              job.status = 'failed';
-              job.updatedAt = Date.now();
-              job.error = error;
-              job.events.push(
-                { event: 'status', data: JSON.stringify({ status: 'failed' }) },
-                { event: 'done', data: JSON.stringify({ total: 0, usage: job.usage, error }) }
-              );
-            }
-            this.jobs.set(key, job);
-            if (job.status === 'done') this.indexJob(job);
-          }
-        }
-        if (data.idempotencyKeys) {
-          for (const key of Object.keys(data.idempotencyKeys)) {
-            this.idempotencyKeys.set(key, data.idempotencyKeys[key]);
-          }
-        }
-      }
+      if (fs.existsSync(this.filePath)) this.adopt(JSON.parse(fs.readFileSync(this.filePath, 'utf-8')));
     } catch (e) {
       console.error('Failed to load store from disk:', e);
     }
+  }
+
+  // If Redis cannot be reached the service still starts, empty: later writes only add or replace single jobs, so nothing stored is overwritten.
+  private async loadFromRedis() {
+    try {
+      this.adopt(await this.redis!.load());
+    } catch (e) {
+      console.error('Failed to load the store from Redis:', e);
+    }
+  }
+
+  private adopt(data: { jobs?: Record<string, Job>; idempotencyKeys?: Record<string, IdempotencyRecord> }) {
+    for (const [key, job] of Object.entries(data.jobs ?? {})) {
+      // A job that was queued/running when the process died will never finish: fail it so clients stop polling.
+      if (job.status === 'queued' || job.status === 'running') {
+        const error = { code: 'interrupted', message: 'Service restarted before this job finished. Please resubmit.' };
+        job.status = 'failed';
+        job.updatedAt = Date.now();
+        job.error = error;
+        job.events.push(
+          { event: 'status', data: JSON.stringify({ status: 'failed' }) },
+          { event: 'done', data: JSON.stringify({ total: 0, usage: job.usage, error }) }
+        );
+        this.dirtyJobs.add(key);
+      }
+      this.jobs.set(key, job);
+      if (job.status === 'done') this.indexJob(job);
+    }
+    for (const [key, record] of Object.entries(data.idempotencyKeys ?? {})) this.idempotencyKeys.set(key, record);
+    if (this.dirtyJobs.size) this.save();
+  }
+
+  private touch(jobId: string) {
+    this.dirtyJobs.add(jobId);
+    this.deletedJobs.delete(jobId);
+    this.save();
   }
 
   private saveTimeout: NodeJS.Timeout | null = null;
@@ -81,10 +101,9 @@ export class DataStore extends EventEmitter {
       }
       this.writing = true;
       try {
-        // Write directly to file to prevent EPERM locks on Windows rename
-        await fs.promises.writeFile(this.filePath, this.snapshot(), 'utf-8');
+        await this.persist();
       } catch (e) {
-        console.error('Failed to save store to disk:', e);
+        console.error('Failed to save the store:', e);
       } finally {
         this.writing = false;
         if (this.dirtyWhileWriting) {
@@ -95,14 +114,46 @@ export class DataStore extends EventEmitter {
     }, 250);
   }
 
-  /** Synchronous write for shutdown. */
-  public flush() {
+  private async persist() {
+    if (!this.redis) {
+      // Write directly to file to prevent EPERM locks on Windows rename
+      await fs.promises.writeFile(this.filePath, this.snapshot(), 'utf-8');
+      for (const s of [this.dirtyJobs, this.deletedJobs, this.dirtyIdem, this.deletedIdem]) s.clear(); // only Redis needs them
+      return;
+    }
+    const changes: Changes = {
+      putJobs: [...this.dirtyJobs].flatMap((id) => this.jobs.get(id) ?? []),
+      delJobs: [...this.deletedJobs],
+      putIdem: [...this.dirtyIdem].flatMap((key) => {
+        const record = this.idempotencyKeys.get(key);
+        return record ? [[key, record] as [string, IdempotencyRecord]] : [];
+      }),
+      delIdem: [...this.deletedIdem],
+    };
+    const [jobs, deletedJobs, idem, deletedIdem] = [this.dirtyJobs, this.deletedJobs, this.dirtyIdem, this.deletedIdem].map((s) => [...s]);
+    for (const s of [this.dirtyJobs, this.deletedJobs, this.dirtyIdem, this.deletedIdem]) s.clear();
+    try {
+      await this.redis.write(changes);
+    } catch (e) {
+      // Keep the changes for the next attempt, and make sure there is one.
+      jobs.forEach((x) => this.dirtyJobs.add(x));
+      deletedJobs.forEach((x) => this.deletedJobs.add(x));
+      idem.forEach((x) => this.dirtyIdem.add(x));
+      deletedIdem.forEach((x) => this.deletedIdem.add(x));
+      setTimeout(() => this.save(), 5000).unref();
+      throw e;
+    }
+  }
+
+  /** Writes everything pending. Called on shutdown. */
+  public async flush() {
     if (this.saveTimeout) clearTimeout(this.saveTimeout);
     this.saveTimeout = null;
     try {
-      fs.writeFileSync(this.filePath, this.snapshot(), 'utf-8');
+      if (this.redis) await this.persist();
+      else fs.writeFileSync(this.filePath, this.snapshot(), 'utf-8');
     } catch (e) {
-      console.error('Failed to flush store to disk:', e);
+      console.error('Failed to flush the store:', e);
     }
   }
 
@@ -119,12 +170,16 @@ export class DataStore extends EventEmitter {
     finished.forEach((job, i) => {
       if (i < DataStore.MAX_JOBS && now - job.updatedAt < ttlMs) return;
       this.jobs.delete(job.jobId);
+      this.dirtyJobs.delete(job.jobId);
+      this.deletedJobs.add(job.jobId);
       for (const [hash, id] of this.cacheIndex) if (id === job.jobId) this.cacheIndex.delete(hash);
       changed = true;
     });
     for (const [key, rec] of this.idempotencyKeys) {
       if (!this.jobs.has(rec.jobId)) {
         this.idempotencyKeys.delete(key);
+        this.dirtyIdem.delete(key);
+        this.deletedIdem.add(key);
         changed = true;
       }
     }
@@ -161,7 +216,7 @@ export class DataStore extends EventEmitter {
       updatedAt: Date.now(),
     };
     this.jobs.set(jobId, job);
-    this.save();
+    this.touch(jobId);
     return job;
   }
 
@@ -179,7 +234,7 @@ export class DataStore extends EventEmitter {
 
     this.jobs.set(jobId, updatedJob);
     if (updatedJob.status === 'done') this.indexJob(updatedJob);
-    this.save();
+    this.touch(jobId);
     return updatedJob;
   }
 
@@ -193,7 +248,7 @@ export class DataStore extends EventEmitter {
     if (comments.length >= DataStore.MAX_COMMENTS) return undefined;
     const comment: ReviewComment = { ...input, id: crypto.randomUUID(), createdAt: Date.now() };
     comments.push(comment);
-    this.save();
+    this.touch(jobId);
     return comment;
   }
 
@@ -209,7 +264,7 @@ export class DataStore extends EventEmitter {
     job.events.push(event);
     job.updatedAt = Date.now();
     this.jobs.set(jobId, job);
-    this.save();
+    this.touch(jobId);
 
     // Emit live event for active stream subscribers
     this.emit(`event:${jobId}`, event);
@@ -221,6 +276,8 @@ export class DataStore extends EventEmitter {
 
   public setIdempotencyRecord(key: string, record: IdempotencyRecord): void {
     this.idempotencyKeys.set(key, record);
+    this.dirtyIdem.add(key);
+    this.deletedIdem.delete(key);
     this.save();
   }
 

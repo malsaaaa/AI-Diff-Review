@@ -59,6 +59,20 @@ GITHUB_ALLOWED_USERS=your-username,a-friend
 
 Only the usernames in `GITHUB_ALLOWED_USERS` can sign in, so strangers cannot use up the AI model's quota. Sessions last 7 days, are kept in a signed cookie, and survive restarts. The server reads your GitHub username and then discards GitHub's token. Do not reuse `AUTH_BEARER_TOKEN` as the session secret, since changing one would then log out the other.
 
+### Keep reviews across restarts (optional)
+
+By default reviews are saved in a file, and a host that replaces its disk on every deploy (Render's free plan) loses them. To keep them, use a free [Upstash](https://upstash.com) Redis database:
+
+1. Create a Redis database on Upstash, and copy its REST URL and REST token from the database's page.
+2. Add them to `.env` or your host's settings:
+
+```env
+UPSTASH_REDIS_REST_URL=https://your-database.upstash.io
+UPSTASH_REDIS_REST_TOKEN=the-rest-token
+```
+
+With both set, reviews, comments and idempotency keys are stored in Redis, and `data-store.json` is not used. `REVIEW_TTL_HOURS` still decides when old reviews are deleted. If Redis cannot be reached at startup, the service still starts (empty) and logs the error, and it retries saving every few seconds. Upstash's free plan has monthly request and storage caps, so check its current limits.
+
 To run it in Docker instead:
 
 ```bash
@@ -158,7 +172,7 @@ A job's `status` goes `queued`, `running`, then `done` or `failed`. `usage` repo
 
 **Errors:** `400` bad JSON, `401` missing or wrong token, `404` unknown job, `409` same `Idempotency-Key` with a different body, `413` body over 1 MiB, `422` not a valid diff or comment, `429` more than 30 submissions a minute.
 
-Reviews and their comments are kept for 24 hours by default, up to 200 comments per review. Set `REVIEW_TTL_HOURS` (for example `168` for a week) to keep them longer; at most the 500 newest reviews are kept, and each stores its whole diff. Hosts that wipe the disk on restart (Render's free plan does) clear them sooner, whatever the setting.
+Reviews and their comments are kept for 24 hours by default, up to 200 comments per review. Set `REVIEW_TTL_HOURS` (for example `168` for a week) to keep them longer; at most the 500 newest reviews are kept, and each stores its whole diff. Hosts that wipe the disk on restart (Render's free plan does) clear them sooner, whatever the setting, unless you keep them in Redis (next section).
 
 **Limits:** 1 MiB per request, 4 jobs running at once, 30 submissions per minute per IP.
 
@@ -190,11 +204,11 @@ Findings show up as annotations and as one inline review per commit. The check f
 
 - **Express 5** serves the API and the dashboard (`src/index.ts`).
 - **A queue** runs up to 4 jobs at a time, splits large diffs, and sends the live events (`src/queue.ts`).
-- **A store** keeps jobs and results in memory and saves them to `data-store.json` (`src/store.ts`).
+- **A store** keeps jobs and results in memory and saves them to `data-store.json`, or to Upstash Redis when it is set up (`src/store.ts`, `src/redis-persistence.ts`).
 - **Two reviewers:** `src/rules-engine.ts` and `src/llm-provider.ts`.
 - **A diff parser** works out file paths and line numbers so each finding points at the right line (`src/diff-parser.ts`).
 
-A JSON file, not a database, is a deliberate choice: native database drivers often fail to build on Windows, and a file is enough for one instance. The catch is that jobs are lost when the container or host is replaced, as happens on every deploy on Render's free tier. For several instances, use PostgreSQL or Redis.
+A JSON file is the default on purpose: it needs nothing installed and is enough for one instance. The catch is that jobs are lost when the container or host is replaced, as happens on every deploy on Render's free tier. Redis fixes that (see "Keep reviews across restarts"). It talks to Upstash over plain HTTPS, so there is no database driver to build.
 
 ## Tests
 

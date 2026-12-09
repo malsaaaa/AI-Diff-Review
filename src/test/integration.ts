@@ -2,6 +2,7 @@ import { fork, ChildProcess } from 'node:child_process';
 import path from 'node:path';
 import fs from 'node:fs';
 import http from 'node:http';
+import { startFakeRedis, FAKE_REDIS_TOKEN } from './fake-redis.js';
 
 const PORT = 3001;
 const BEARER_TOKEN = 'test-token-123';
@@ -450,6 +451,53 @@ async function main() {
     const out = await fetch(`${BASE_URL}/auth/logout`, { method: 'POST', headers: { Cookie: session } });
     if (out.status !== 204 || !out.headers.getSetCookie().some((c) => c.startsWith('session=;') && c.includes('Max-Age=0'))) throw new Error('Logout must clear the session cookie');
     console.log('✅ GitHub sign-in correct!');
+
+    // 10d. Reviews survive a restart when the store lives in Redis (a fake Upstash here)
+    console.log('\n--- Test 10d: Reviews and comments survive a restart (Redis store) ---');
+    const fakeRedis = await startFakeRedis();
+    const REDIS_PORT = 3003;
+    const startRedisServer = async () => {
+      const child = fork(serverPath, [], {
+        env: { ...process.env, PORT: String(REDIS_PORT), AUTH_BEARER_TOKEN: BEARER_TOKEN, UPSTASH_REDIS_REST_URL: fakeRedis.url, UPSTASH_REDIS_REST_TOKEN: FAKE_REDIS_TOKEN },
+        silent: true,
+      });
+      for (let i = 0; i < 40; i++) {
+        try {
+          if ((await fetch(`http://localhost:${REDIS_PORT}/health`)).ok) return child;
+        } catch {}
+        await new Promise((r) => setTimeout(r, 250));
+      }
+      child.kill();
+      throw new Error('The server using the Redis store did not start');
+    };
+    const redisUrl = `http://localhost:${REDIS_PORT}`;
+    let first: ChildProcess | undefined;
+    let second: ChildProcess | undefined;
+    try {
+      first = await startRedisServer();
+      const created = await (await fetch(`${redisUrl}/v1/reviews`, { method: 'POST', headers: auth, body: JSON.stringify({ diff: SAMPLE_DIFF }) })).json();
+      let done: any;
+      for (let i = 0; i < 40 && done?.status !== 'done'; i++) {
+        await new Promise((r) => setTimeout(r, 250));
+        done = await (await fetch(`${redisUrl}/v1/reviews/${created.jobId}`, { headers: auth })).json();
+      }
+      if (done?.status !== 'done' || !done.findings.length) throw new Error('The review on the Redis-backed server did not finish');
+      await fetch(`${redisUrl}/v1/reviews/${created.jobId}/comments`, { method: 'POST', headers: auth, body: JSON.stringify({ key: 'src/db.ts:R2', body: 'Still here after a restart?', author: 'Sam' }) });
+      await new Promise((r) => setTimeout(r, 1000)); // the store saves after a short delay
+      first.kill();
+      first = undefined;
+      if (!fakeRedis.hashes.get('diffreview:jobs')?.has(created.jobId)) throw new Error('The review was not written to Redis');
+
+      second = await startRedisServer(); // a fresh process with an empty disk, like a new deploy
+      const again = await (await fetch(`${redisUrl}/v1/reviews/${created.jobId}?include=diff`, { headers: auth })).json();
+      if (again.status !== 'done' || again.findings.length !== done.findings.length) throw new Error(`The review did not survive the restart: ${JSON.stringify(again).slice(0, 200)}`);
+      if (again.diff !== SAMPLE_DIFF || again.comments.length !== 1 || again.comments[0].body !== 'Still here after a restart?') throw new Error('The diff or the comment did not survive the restart');
+      console.log('✅ Reviews survive a restart!');
+    } finally {
+      first?.kill();
+      second?.kill();
+      fakeRedis.close();
+    }
 
     // 11. LLM Graceful Degradation check
     console.log('\n--- Test 11: LLM Graceful Degradation ---');

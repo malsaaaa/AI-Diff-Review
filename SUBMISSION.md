@@ -7,7 +7,7 @@
 - **Dashboard**: the Base URL itself serves a web page where you paste a diff (or a public GitHub pull request link) and watch findings appear as comments under the lines they are about.
 
 ## Architecture
-The service is built on Node.js and TypeScript, utilizing Express for the HTTP layer. State (jobs, findings, idempotency keys, and caches) is kept in an in-memory data store that automatically persists as JSON to `data-store.json` using debounced background writes.
+The service is built on Node.js and TypeScript, utilizing Express for the HTTP layer. State (jobs, findings, idempotency keys, and caches) is kept in an in-memory data store that persists with debounced background writes: to `data-store.json` by default, or to an Upstash Redis database when `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` are set. Redis keeps reviews across redeploys on Render's free plan, where the disk is wiped. It is reached over plain HTTPS, so there is no driver to install.
 Asynchronous job scheduling is managed by a custom FIFO execution queue which limits concurrency to at most 4 active jobs, gracefully queueing further tasks. 
 
 ## Provider Design
@@ -19,9 +19,10 @@ Asynchronous job scheduling is managed by a custom FIFO execution queue which li
    - **Free-tier limits**: on Groq's free tier a large diff can take several minutes, and the daily allowance can run out. For anything beyond a demo, use a paid key or another host.
 
 ## Verification of Cross-Cutting Behaviors
-All of this runs with `npm test` (67 unit tests plus the integration suite) and on every push in GitHub Actions. The integration suite in `src/test/integration.ts` verifies the main requirements:
+All of this runs with `npm test` (71 unit tests plus the integration suite) and on every push in GitHub Actions. The integration suite in `src/test/integration.ts` verifies the main requirements:
 - **Auth & Spec**: Verified that `/spec` and `/health` are public, and all `/v1/*` routes block missing or wrong tokens with a `401` status.
 - **Comments**: Saved comments are validated (line key, 1 to 2000 characters), signed "Guest" when anonymous, returned with the review, and the diff is only returned when `?include=diff` is asked for.
+- **Surviving a restart**: With a fake Upstash Redis server, a review and its comment are written, the server process is killed and started again with an empty disk, and the review, diff and comment are read back. Unit tests cover the Redis layer: write, replace, delete, size-limited batches, and failures.
 - **GitHub sign-in**: A fake GitHub server drives the whole flow: the redirect and `state` cookie, refusal of a forged `state`, a bad code and a user not on the allowed list, an HttpOnly `SameSite=Lax` session cookie, rejection of a tampered cookie and of cookie requests from another origin, comments signed with the GitHub username, and logout.
 - **Idempotency**: Checked that duplicate keys with identical bodies yield the same `jobId`, while mismatched bodies yield a `409` conflict.
 - **Caching**: Confirmed that byte-identical diffs/options avoid reprocessing, returning a completed state instantly with `"cacheHit": true`.
@@ -32,7 +33,7 @@ Further unit tests cover the Rules reviewer and `review-ignore` comments, SARIF 
 
 ## Beyond the Requirements
 - **Web dashboard**: a flat diff viewer with a file tree, split and unified views, light and dark themes, a whitespace toggle, and "Viewed" checkboxes. Findings stream in as comments under their lines, with a suggested fix and code.
-- **Shared reviews**: you can comment and reply on any line. Comments are saved on the server with the review, and "Copy link" gives a link (`/#review=<id>`) that reopens the review with all comments. Reviews and comments are kept for 24 hours by default (`REVIEW_TTL_HOURS` changes it), and on Render's free plan any deploy or restart clears them.
+- **Shared reviews**: you can comment and reply on any line. Comments are saved on the server with the review, and "Copy link" gives a link (`/#review=<id>`) that reopens the review with all comments. Reviews and comments are kept for 24 hours by default (`REVIEW_TTL_HOURS` changes it). With the Redis store on they survive deploys and restarts; with the file store, Render's free plan clears them on every deploy.
 - **Pull request links**: paste `github.com/owner/repo/pull/12` and the browser loads that public PR's diff from GitHub's API. This is limited to public repos and GitHub's 60 requests an hour per network, and the page shows a countdown when that limit is hit.
 - **Sign in with GitHub** (optional): an OAuth flow that replaces the token in the dashboard. Only usernames in `GITHUB_ALLOWED_USERS` may sign in, the session is a signed cookie that survives restarts, and GitHub's own token is discarded after the username is read.
 - **SARIF 2.1.0 output**: `GET /v1/reviews/:jobId?format=sarif` for GitHub code scanning.
@@ -45,8 +46,8 @@ Further unit tests cover the Rules reviewer and `review-ignore` comments, SARIF 
 - **Rejected AI Suggestion & Why**: The AI initially suggested installing `better-sqlite3` or `sqlite3` for persistence. I rejected this because compile-time binary dependencies frequently fail or have compatibility issues on Windows dev systems. A lightweight, atomic, file-backed JSON store provides the same stability and persistence guarantees with zero native compilation risks and absolute cross-platform reliability.
 - **Next Steps (With More Time)**:
   - Add request tracing/correlation IDs for debugging across async loops.
-  - Implement a persistent database like PostgreSQL or Redis for distributed scale. On the free Render instance the JSON file is lost on every deploy.
+  - Redis now keeps reviews across deploys, but the store still loads everything into memory at startup and rewrites a whole job on each change. For distributed scale, move to a real database (PostgreSQL) with per-job reads and writes.
   - Use a paid LLM key or a self-hosted model. The free tier's per-minute and daily token limits are the main constraint on large diffs.
   - GitHub sign-in covers the dashboard, but the API and the GitHub Action still use one shared bearer token. Replace it with per-user keys that can be revoked. Sign-in could also unlock private repositories for the pull request loader.
-  - Store comments and sessions in a real database so shared links outlive a restart, and let people edit or delete their comments.
+  - Let people edit or delete their comments.
   - Set up horizontal auto-scaling and separate worker threads/microservices for CPU-bound mock scanning and network-bound LLM processing.
