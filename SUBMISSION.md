@@ -2,7 +2,7 @@
 
 ## Service Information
 - **Base URL**: `https://ai-diff-review-c8pe.onrender.com`
-- **Bearer Token**: `rvw_a4dce8ae615ac17c454a752897e2221548124be745bdc145`
+- **Bearer Token**: provided separately by the author (needed for all `/v1/*` routes)
 - **Repository URL**: `https://github.com/malsaaaa/ai-diff-review`
 
 ## Architecture
