@@ -98,6 +98,8 @@ let rowEls = new Map();               // key -> row element
 let threadEls = new Map();            // key -> thread element
 let chipEls = new Map();              // path -> count chip in the tree
 let rowSeq = 0;
+let loadedComments = [];              // comments saved on the server, applied once the findings have arrived
+let pendingReview = '';               // a shared review waiting for the access token
 
 const isNarrow = () => innerWidth < 900;
 const effectiveView = () => (isNarrow() ? 'unified' : view);
@@ -107,6 +109,8 @@ const effectiveView = () => (isNarrow() ? 'unified' : view);
 function init() {
   const saved = localStorage.getItem('review_bearer_token');
   if (saved) $('bearer-token').value = saved;
+  $('author-name').value = localStorage.getItem('review_author') || '';
+  $('author-name').addEventListener('input', () => localStorage.setItem('review_author', $('author-name').value.trim()));
 
   setTheme(document.documentElement.dataset.theme);
   setSidebar(!(isNarrow() || localStorage.getItem('review_sidebar') === 'closed'));
@@ -135,9 +139,22 @@ function init() {
     $('diff-input').focus();
   });
   $('edit-diff-btn').addEventListener('click', () => {
+    setHash('');
     setMode('compose');
     $('diff-input').focus();
   });
+  $('share-btn').addEventListener('click', async () => {
+    const btn = $('share-btn');
+    let label = 'Link copied';
+    try { await navigator.clipboard.writeText(`${location.origin}${location.pathname}#review=${jobId}`); } catch { label = 'Copy failed'; }
+    btn.textContent = label;
+    setTimeout(() => { btn.textContent = 'Copy link'; }, 1500);
+  });
+  // A shared link needs the access token. If it is missing, Enter in the token box opens the review.
+  $('bearer-token').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && pendingReview) { e.preventDefault(); openReview(pendingReview); }
+  });
+  window.addEventListener('hashchange', openFromHash);
   document.querySelectorAll('#view-seg button').forEach((b) =>
     b.addEventListener('click', () => {
       view = b.dataset.view;
@@ -154,6 +171,53 @@ function init() {
   matchMedia('(max-width: 56.25rem)').addEventListener('change', () => files.length && renderFiles());
   $('review-form').addEventListener('submit', handleSubmit);
   renderTree();
+  openFromHash();
+}
+
+const setHash = (id) => history.replaceState(null, '', id ? `#review=${id}` : location.pathname + location.search);
+
+function openFromHash() {
+  const id = location.hash.match(/^#review=([\w-]+)$/)?.[1];
+  if (id && id !== jobId) openReview(id);
+}
+
+// Reopens a review from its link: the diff, the findings and the saved comments all come from the server.
+async function openReview(id) {
+  if (isSubmitting) return;
+  const token = $('bearer-token').value.trim();
+  pendingReview = id;
+  if (!token) {
+    setMode('compose');
+    setState('queued', 'Enter the access token and press Enter to open the shared review.');
+    $('bearer-token').focus();
+    return;
+  }
+
+  setSubmitting(true);
+  resetResults();
+  setMode('compose');
+  setState('queued', 'Opening the shared review.');
+  try {
+    const res = await fetch(`/v1/reviews/${encodeURIComponent(id)}?include=diff`, { headers: { Authorization: `Bearer ${token}` } });
+    const data = await res.json();
+    if (!res.ok) {
+      if (res.status === 404) { pendingReview = ''; setHash(''); }
+      fail(res.status === 404
+        ? 'That review was not found. Reviews are kept for 24 hours, and a restart of the service can clear them sooner.'
+        : `The review could not be opened (${res.status}). ${data.error?.message || ''}${res.status === 401 ? ' Check the access token.' : ''}`);
+      return;
+    }
+    pendingReview = '';
+    localStorage.setItem('review_bearer_token', token);
+    jobId = data.jobId;
+    loadedComments = data.comments || [];
+    log(`Opened review ${data.jobId}.`);
+    showDiff(data.diff);
+    setState(data.status, stateText(data.status));
+    await streamJob(data.jobId, token);
+  } catch (err) {
+    fail(`The review could not be opened: ${err.message}`);
+  }
 }
 
 function setTheme(theme) {
@@ -180,6 +244,7 @@ function setMode(mode) {
   $('view-seg').hidden = !review;
   $('ws-toggle').hidden = !review;
   $('meta-badge').hidden = !review;
+  $('share-btn').hidden = !review || !jobId;
   $('crumb-label').textContent = review ? 'Review' : 'New review';
   $('crumb-id').hidden = !review || !jobId;
   window.scrollTo(0, 0);
@@ -251,6 +316,8 @@ async function handleSubmit(e) {
 
     jobId = data.jobId;
     log(`Review accepted. Job ${data.jobId}.`);
+    pendingReview = '';
+    setHash(data.jobId);
     showDiff(diff);
     setState(data.status, stateText(data.status));
     await streamJob(data.jobId, token);
@@ -315,6 +382,7 @@ function handleEvent(type, data) {
 }
 
 function finish(data) {
+  applyLoadedComments();
   const usage = data.usage || {};
   if (data.error) {
     setState('failed', `The review failed. ${data.error.message}`);
@@ -646,7 +714,8 @@ function treeList(node, q, prefix) {
     chipEls.set(file.path, chip);
     ul.append(h('li', {}, h('a', {
       class: `leaf${fileState.get(file.path)?.viewed ? ' viewed' : ''}`, href: `#${file.id}`, title: file.path,
-      onclick: () => { if (isNarrow()) setSidebar(false); },
+      // Scroll in code: following the #file-N anchor would replace the review link in the address bar.
+      onclick: (e) => { e.preventDefault(); $(file.id)?.scrollIntoView(); if (isNarrow()) setSidebar(false); },
     },
       h('span', { class: 'badge', dataset: { status: file.status } }, file.status),
       h('span', { class: 'name' }, name),
@@ -738,22 +807,53 @@ function commentBody(c, withLocation) {
   return parts.join('\n\n');
 }
 
-function addUserComment(key, body) {
-  comments.set(key, [...(comments.get(key) || []), { kind: 'user', author: 'You', initials: 'Y', time: new Date(), body }]);
+const userComment = (c) => ({ kind: 'user', author: c.author, initials: (c.author[0] || '?').toUpperCase(), time: new Date(c.createdAt), body: c.body });
+
+function addUserComment(key, saved) {
+  comments.set(key, [...(comments.get(key) || []), userComment(saved)]);
+}
+
+// Comments saved on the server for a reopened review. They go after the findings, which are older.
+function applyLoadedComments() {
+  for (const c of loadedComments) {
+    if (!lineKeys.has(c.key)) continue;
+    addUserComment(c.key, c);
+    renderThread(c.key);
+  }
+  loadedComments = [];
+}
+
+// Saves a comment on the server so that everyone who opens the review link sees it.
+async function saveComment(key, body) {
+  const res = await fetch(`/v1/reviews/${encodeURIComponent(jobId)}/comments`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${$('bearer-token').value.trim()}` },
+    body: JSON.stringify({ key, body, author: $('author-name').value.trim() }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error?.message || `The server answered ${res.status}.`);
+  addUserComment(key, data);
 }
 
 function replyForm(key) {
   const input = h('input', { type: 'text', placeholder: 'Reply…', 'aria-label': 'Reply to this thread', autocomplete: 'off' });
+  const error = h('p', { class: 'form-error', role: 'alert' });
   return h('form', {
     class: 'reply',
-    onsubmit: (e) => {
+    onsubmit: async (e) => {
       e.preventDefault();
-      if (!input.value.trim()) return;
-      addUserComment(key, input.value.trim());
-      renderThread(key);
-      threadEls.get(key)?.querySelector('.reply input')?.focus();
+      if (!input.value.trim() || input.disabled) return;
+      input.disabled = true;
+      try {
+        await saveComment(key, input.value.trim());
+        renderThread(key);
+        threadEls.get(key)?.querySelector('.reply input')?.focus();
+      } catch (err) {
+        input.disabled = false;
+        error.textContent = `The reply was not saved. ${err.message}`;
+      }
     },
-  }, input);
+  }, input, error);
 }
 
 function openComposer(key) {
@@ -771,17 +871,27 @@ function openComposer(key) {
   if (el.querySelector('.composer')) { el.querySelector('textarea').focus(); return; }
 
   const text = h('textarea', { placeholder: 'Leave a comment. Markdown works: `code`, **bold** and fenced code blocks.', 'aria-label': 'New comment' });
-  const submit = () => {
-    if (!text.value.trim()) return;
-    addUserComment(key, text.value.trim());
-    composer.remove();
-    renderThread(key);
+  const error = h('p', { class: 'form-error', role: 'alert' });
+  const send = h('button', { type: 'submit', class: 'btn primary' }, 'Comment');
+  const submit = async () => {
+    if (!text.value.trim() || send.disabled) return;
+    send.disabled = true;
+    error.textContent = '';
+    try {
+      await saveComment(key, text.value.trim());
+      composer.remove();
+      renderThread(key);
+    } catch (err) {
+      send.disabled = false;
+      error.textContent = `The comment was not saved. ${err.message}`;
+    }
   };
   const composer = h('form', { class: 'composer', onsubmit: (e) => { e.preventDefault(); submit(); } },
     text,
+    error,
     h('div', { class: 'composer-actions' },
       h('button', { type: 'button', class: 'btn', onclick: () => { composer.remove(); renderThread(key); } }, 'Cancel'),
-      h('button', { type: 'submit', class: 'btn primary' }, 'Comment')
+      send
     )
   );
   text.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); submit(); } });
@@ -840,6 +950,7 @@ function resetResults() {
   counts = {};
   findingTotal = 0;
   jobId = '';
+  loadedComments = [];
   files = [];
   lineKeys = new Set();
   comments.clear();

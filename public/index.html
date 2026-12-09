@@ -37,6 +37,7 @@
       <button type="button" data-view="unified" aria-pressed="true">Unified</button>
     </div>
     <button type="button" class="toggle" id="ws-toggle" aria-pressed="false" hidden>Hide whitespace</button>
+    <button type="button" class="toggle" id="share-btn" hidden>Copy link</button>
 
     <p class="health" id="health" role="status">
       <span class="dot" data-state="unknown"></span>
@@ -99,6 +100,11 @@
             <div class="field">
               <label for="max-findings">Findings to keep</label>
               <input type="number" id="max-findings" value="100" min="1" max="1000">
+            </div>
+
+            <div class="field">
+              <label for="author-name">Your name on comments</label>
+              <input type="text" id="author-name" maxlength="40" autocomplete="nickname" placeholder="Guest">
             </div>
 
             <button type="submit" class="btn primary" id="submit-btn">Review diff</button>

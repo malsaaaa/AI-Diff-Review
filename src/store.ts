@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { Job, IdempotencyRecord, Finding, ReviewOptions, JobUsage, SSEEvent } from './types.js';
+import { Job, IdempotencyRecord, Finding, ReviewOptions, JobUsage, SSEEvent, ReviewComment } from './types.js';
 
 export function getRequestHash(diff: string, options: ReviewOptions): string {
   const content = JSON.stringify({ diff, options });
@@ -179,6 +179,20 @@ export class DataStore extends EventEmitter {
     if (updatedJob.status === 'done') this.indexJob(updatedJob);
     this.save();
     return updatedJob;
+  }
+
+  public static readonly MAX_COMMENTS = 200;
+
+  /** Returns undefined when the job is unknown or already has MAX_COMMENTS. */
+  public addComment(jobId: string, input: Omit<ReviewComment, 'id' | 'createdAt'>): ReviewComment | undefined {
+    const job = this.jobs.get(jobId);
+    if (!job) return undefined;
+    const comments = job.comments ?? (job.comments = []);
+    if (comments.length >= DataStore.MAX_COMMENTS) return undefined;
+    const comment: ReviewComment = { ...input, id: crypto.randomUUID(), createdAt: Date.now() };
+    comments.push(comment);
+    this.save();
+    return comment;
   }
 
   public addSSEEvent(jobId: string, eventType: 'status' | 'finding' | 'done', data: any): void {

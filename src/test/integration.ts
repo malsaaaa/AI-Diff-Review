@@ -340,6 +340,38 @@ async function main() {
     }
     console.log('✅ SSE Streaming Replay correct!');
 
+    // 10b. Shared review: the diff on request, and saved comments
+    console.log('\n--- Test 10b: Comments and diff on a finished review ---');
+    const auth = { 'Content-Type': 'application/json', Authorization: `Bearer ${BEARER_TOKEN}` };
+    const postComment = (id: string, payload: unknown, headers: Record<string, string> = auth) =>
+      fetch(`${BASE_URL}/v1/reviews/${id}/comments`, { method: 'POST', headers, body: JSON.stringify(payload) });
+
+    const noToken = await postComment(jobId, { key: 'src/db.ts:R2', body: 'hi' }, { 'Content-Type': 'application/json' });
+    if (noToken.status !== 401) throw new Error(`Comment without a token should be 401, got ${noToken.status}`);
+
+    const missing = await postComment('no-such-job', { key: 'src/db.ts:R2', body: 'hi' });
+    if (missing.status !== 404) throw new Error(`Comment on an unknown job should be 404, got ${missing.status}`);
+
+    for (const bad of [{ key: 'src/db.ts', body: 'hi' }, { key: 'src/db.ts:R2', body: '   ' }, { key: 'src/db.ts:R2', body: 'x'.repeat(2001) }, {}]) {
+      const r = await postComment(jobId, bad);
+      if (r.status !== 422) throw new Error(`Invalid comment ${JSON.stringify(bad).slice(0, 40)} should be 422, got ${r.status}`);
+    }
+
+    const created = await postComment(jobId, { key: 'src/db.ts:R2', body: '  Please check this.  ', author: 'Sam' });
+    const createdBody = await created.json();
+    if (created.status !== 201 || createdBody.body !== 'Please check this.' || createdBody.author !== 'Sam' || !createdBody.id) {
+      throw new Error(`Comment was not created correctly: ${created.status} ${JSON.stringify(createdBody)}`);
+    }
+    const anon = await (await postComment(jobId, { key: 'src/db.ts:L1', body: 'No name given' })).json();
+    if (anon.author !== 'Guest') throw new Error('A comment without an author should be signed "Guest"');
+
+    const plain = await (await fetch(`${BASE_URL}/v1/reviews/${jobId}`, { headers: auth })).json();
+    if (plain.diff !== undefined) throw new Error('The diff should not be returned unless asked for');
+    if (plain.comments.length !== 2) throw new Error(`Expected 2 saved comments, got ${plain.comments.length}`);
+    const withDiff = await (await fetch(`${BASE_URL}/v1/reviews/${jobId}?include=diff`, { headers: auth })).json();
+    if (withDiff.diff !== SAMPLE_DIFF) throw new Error('include=diff should return the submitted diff');
+    console.log('✅ Comments and diff correct!');
+
     // 11. LLM Graceful Degradation check
     console.log('\n--- Test 11: LLM Graceful Degradation ---');
     const llmRes = await fetch(`${BASE_URL}/v1/reviews`, {

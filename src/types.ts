@@ -36,6 +36,15 @@ export interface SSEEvent {
   data: string;
 }
 
+/** A person's comment on one line of a review. `key` is "<path>:L<old line>" or "<path>:R<new line>". */
+export interface ReviewComment {
+  id: string;
+  key: string;
+  author: string;
+  body: string;
+  createdAt: number;
+}
+
 export interface Job {
   jobId: string;
   status: JobStatus;
@@ -48,6 +57,7 @@ export interface Job {
   };
   usage: JobUsage;
   events: SSEEvent[];
+  comments?: ReviewComment[];
   createdAt: number;
   updatedAt: number;
 }

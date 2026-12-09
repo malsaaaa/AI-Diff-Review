@@ -5,7 +5,7 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { v4 as uuidv4 } from 'uuid';
 
-import { store } from './store.js';
+import { store, DataStore } from './store.js';
 import { queue } from './queue.js';
 import { isValidUnifiedDiff } from './diff-parser.js';
 import { toSarif } from './sarif.js';
@@ -281,7 +281,10 @@ app.get('/v1/reviews/:jobId', (req: Request, res: Response) => {
     jobId: job.jobId,
     status: job.status,
     usage: job.usage,
+    comments: job.comments ?? [],
   };
+  // The diff can be up to 1 MiB, so it is only sent when asked for (the dashboard does, to reopen a review).
+  if (req.query.include === 'diff') responseBody.diff = job.diff;
 
   if (job.status === 'done') {
     responseBody.findings = job.findings || [];
@@ -290,6 +293,36 @@ app.get('/v1/reviews/:jobId', (req: Request, res: Response) => {
   }
 
   res.status(200).json(responseBody);
+});
+
+app.post('/v1/reviews/:jobId/comments', (req: Request, res: Response) => {
+  const jobId = typeof req.params.jobId === 'string' ? req.params.jobId : '';
+  if (!store.getJob(jobId)) {
+    res.status(404).json({ error: { code: 'not_found', message: 'Job not found.' } });
+    return;
+  }
+
+  const { key, body, author } = req.body ?? {};
+  const text = typeof body === 'string' ? body.trim() : '';
+  const name = typeof author === 'string' ? author.trim().slice(0, 40) : '';
+  if (typeof key !== 'string' || key.length > 500 || !/:[LR]\d+$/.test(key) || text === '' || text.length > 2000) {
+    res.status(422).json({
+      error: {
+        code: 'invalid_comment',
+        message: 'A comment needs a line key such as "src/db.ts:R4" and a body of 1 to 2000 characters.',
+      },
+    });
+    return;
+  }
+
+  const comment = store.addComment(jobId, { key, body: text, author: name || 'Guest' });
+  if (!comment) {
+    res.status(409).json({
+      error: { code: 'comment_limit', message: `A review can hold at most ${DataStore.MAX_COMMENTS} comments.` },
+    });
+    return;
+  }
+  res.status(201).json(comment);
 });
 
 app.get('/v1/reviews/:jobId/stream', (req: Request, res: Response) => {

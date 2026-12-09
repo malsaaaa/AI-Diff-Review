@@ -11,7 +11,7 @@ It runs on a free Render instance, so the first visit after a quiet spell can ta
 ## What it does
 
 - **Two reviewers.** *Rules* is a set of fixed checks: fast, free and predictable. *AI model* sends the diff to a language model for a broader read.
-- **Live results.** Findings stream in as they are found. The dashboard is a diff viewer with a file tree, split and unified views, light and dark themes, and each finding as a comment under its line. You can add your own comments too (they are not saved).
+- **Live results.** Findings stream in as they are found. The dashboard is a diff viewer with a file tree, split and unified views, light and dark themes, and each finding as a comment under its line. You can add your own comments and replies. They are saved with the review, and "Copy link" gives a link that reopens it with all comments (the person opening it needs the access token).
 - **Jobs run in the background.** You submit a diff, get a job id straight away, then fetch or stream the result.
 - **Safe to retry.** The same diff is not reviewed twice, and an `Idempotency-Key` header makes repeated requests return the same job.
 - **Other outputs.** SARIF for GitHub code scanning, and a GitHub Action that comments on pull requests.
@@ -97,7 +97,8 @@ Every `/v1/*` route needs `Authorization: Bearer <token>`. `/`, `/health` and `/
 | Method | Route | Description |
 | :--- | :--- | :--- |
 | `POST` | `/v1/reviews` | Submit a diff. Returns `202` and a `jobId`. |
-| `GET` | `/v1/reviews/:jobId` | Status, findings and usage. Add `?format=sarif` for SARIF 2.1.0. |
+| `GET` | `/v1/reviews/:jobId` | Status, findings, usage and saved comments. Add `?include=diff` to get the diff too, or `?format=sarif` for SARIF 2.1.0. |
+| `POST` | `/v1/reviews/:jobId/comments` | Save a comment: `{ "key": "src/db.ts:R4", "body": "...", "author": "Sam" }`. `key` is the file path plus `R<new line>` or `L<old line>`. Returns `201`. |
 | `GET` | `/v1/reviews/:jobId/stream` | Live events: `status`, `finding`, `done`. A finished job replays them. |
 | `GET` | `/health` | Status, version and uptime. |
 | `GET` | `/spec` | Limits and providers. |
@@ -138,7 +139,9 @@ A finding looks like this:
 
 A job's `status` goes `queued`, `running`, then `done` or `failed`. `usage` reports `inputBytes`, `chunks` and `cacheHit`.
 
-**Errors:** `400` bad JSON, `401` missing or wrong token, `404` unknown job, `409` same `Idempotency-Key` with a different body, `413` body over 1 MiB, `422` not a valid diff, `429` more than 30 submissions a minute.
+**Errors:** `400` bad JSON, `401` missing or wrong token, `404` unknown job, `409` same `Idempotency-Key` with a different body, `413` body over 1 MiB, `422` not a valid diff or comment, `429` more than 30 submissions a minute.
+
+Reviews and their comments are kept for 24 hours, up to 200 comments per review. Hosts that wipe the disk on restart (Render's free plan does) clear them sooner.
 
 **Limits:** 1 MiB per request, 4 jobs running at once, 30 submissions per minute per IP.
 
