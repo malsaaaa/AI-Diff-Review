@@ -6,6 +6,7 @@ import path from 'node:path';
 import { v4 as uuidv4 } from 'uuid';
 
 import { store, DataStore } from './store.js';
+import { authRouter, getSessionLogin, isSameOrigin } from './github-auth.js';
 import { queue } from './queue.js';
 import { isValidUnifiedDiff } from './diff-parser.js';
 import { toSarif } from './sarif.js';
@@ -95,9 +96,23 @@ app.use((err: any, req: Request, res: Response, next: NextFunction) => {
   next(err);
 });
 
-// Authentication Middleware for /v1/*
+// Sign in with GitHub (/auth/*). Public routes, off unless configured.
+app.use(authRouter);
+
+// Authentication Middleware for /v1/*: the bearer token, or a GitHub sign-in session from this site.
 const authMiddleware = (req: Request, res: Response, next: NextFunction) => {
   const authHeader = req.headers.authorization;
+  if (authHeader?.startsWith('Bearer ') && tokenMatches(authHeader.substring(7))) {
+    next();
+    return;
+  }
+  const login = getSessionLogin(req);
+  if (login && isSameOrigin(req)) {
+    res.locals.login = login;
+    next();
+    return;
+  }
+
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
     res.status(401).json({
       error: {
@@ -108,18 +123,12 @@ const authMiddleware = (req: Request, res: Response, next: NextFunction) => {
     return;
   }
 
-  const token = authHeader.substring(7);
-  if (!tokenMatches(token)) {
-    res.status(401).json({
-      error: {
-        code: 'unauthorized',
-        message: 'Invalid bearer token.',
-      },
-    });
-    return;
-  }
-
-  next();
+  res.status(401).json({
+    error: {
+      code: 'unauthorized',
+      message: 'Invalid bearer token.',
+    },
+  });
 };
 
 // Rate Limiter Middleware for POST /v1/reviews
@@ -304,7 +313,9 @@ app.post('/v1/reviews/:jobId/comments', (req: Request, res: Response) => {
 
   const { key, body, author } = req.body ?? {};
   const text = typeof body === 'string' ? body.trim() : '';
-  const name = typeof author === 'string' ? author.trim().slice(0, 40) : '';
+  // A signed-in person's GitHub username wins over any name sent in the body, so it cannot be faked.
+  const login: string | undefined = res.locals.login;
+  const name = login ?? (typeof author === 'string' ? author.trim().slice(0, 40) : '');
   if (typeof key !== 'string' || key.length > 500 || !/:[LR]\d+$/.test(key) || text === '' || text.length > 2000) {
     res.status(422).json({
       error: {
@@ -315,7 +326,7 @@ app.post('/v1/reviews/:jobId/comments', (req: Request, res: Response) => {
     return;
   }
 
-  const comment = store.addComment(jobId, { key, body: text, author: name || 'Guest' });
+  const comment = store.addComment(jobId, { key, body: text, author: name || 'Guest', ...(login && { login }) });
   if (!comment) {
     res.status(409).json({
       error: { code: 'comment_limit', message: `A review can hold at most ${DataStore.MAX_COMMENTS} comments.` },

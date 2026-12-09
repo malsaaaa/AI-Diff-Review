@@ -99,14 +99,48 @@ let threadEls = new Map();            // key -> thread element
 let chipEls = new Map();              // path -> count chip in the tree
 let rowSeq = 0;
 let loadedComments = [];              // comments saved on the server, applied once the findings have arrived
-let pendingReview = '';               // a shared review waiting for the access token
+let pendingReview = '';               // a shared review waiting for the access token or a sign-in
+let signedInAs = '';                  // GitHub username when signed in; the session cookie then replaces the token
+
+// Sent with every API call. A signed-in person relies on the session cookie instead of the token.
+const authHeaders = () => {
+  const token = $('bearer-token').value.trim();
+  return token && !signedInAs ? { Authorization: `Bearer ${token}` } : {};
+};
+const hasAccess = () => Boolean(signedInAs || $('bearer-token').value.trim());
+
+const AUTH_ERRORS = {
+  not_allowed: 'That GitHub account is not on the list of people allowed to sign in.',
+  expired: 'The sign-in took too long or was interrupted. Try again.',
+  failed: 'Signing in with GitHub failed. Try again.',
+};
+
+async function loadAccount() {
+  try {
+    const res = await fetch('/auth/me');
+    const { enabled, user } = await res.json();
+    signedInAs = user || '';
+    $('signin-row').hidden = !enabled || Boolean(user);
+  } catch {
+    signedInAs = '';
+  }
+  $('token-field').hidden = Boolean(signedInAs);
+  $('bearer-token').required = !signedInAs;
+  $('account-field').hidden = !signedInAs;
+  $('name-field').hidden = Boolean(signedInAs); // comments are signed with the GitHub username instead
+  if (signedInAs) {
+    $('account-name').textContent = signedInAs;
+    // Built here, not in the HTML, so there is no image tag without a source while signed out.
+    $('account-avatar').replaceChildren(h('img', { alt: '', width: 20, height: 20, src: `https://github.com/${encodeURIComponent(signedInAs)}.png?size=40` }));
+  }
+}
 
 const isNarrow = () => innerWidth < 900;
 const effectiveView = () => (isNarrow() ? 'unified' : view);
 
 // ---------- startup ----------
 
-function init() {
+async function init() {
   const saved = localStorage.getItem('review_bearer_token');
   if (saved) $('bearer-token').value = saved;
   $('author-name').value = localStorage.getItem('review_author') || '';
@@ -178,7 +212,22 @@ function init() {
   });
   matchMedia('(max-width: 56.25rem)').addEventListener('change', () => files.length && renderFiles());
   $('review-form').addEventListener('submit', handleSubmit);
+  $('signin-btn').addEventListener('click', () => {
+    const review = location.hash.match(/^#review=([\w-]+)$/)?.[1];
+    location.href = `/auth/github${review ? `?review=${review}` : ''}`;
+  });
+  $('signout-btn').addEventListener('click', async () => {
+    await fetch('/auth/logout', { method: 'POST' });
+    location.reload();
+  });
   renderTree();
+
+  await loadAccount();
+  const authError = new URLSearchParams(location.search).get('auth_error');
+  if (authError) {
+    history.replaceState(null, '', location.pathname + location.hash);
+    setState('failed', AUTH_ERRORS[authError] || AUTH_ERRORS.failed);
+  }
   openFromHash();
 }
 
@@ -261,11 +310,12 @@ function openFromHash() {
 // Reopens a review from its link: the diff, the findings and the saved comments all come from the server.
 async function openReview(id) {
   if (isSubmitting) return;
-  const token = $('bearer-token').value.trim();
   pendingReview = id;
-  if (!token) {
+  if (!hasAccess()) {
     setMode('compose');
-    setState('queued', 'Enter the access token and press Enter to open the shared review.');
+    $('signin-row').hidden
+      ? setState('queued', 'Enter the access token and press Enter to open the shared review.')
+      : setState('queued', 'Sign in with GitHub, or enter the access token and press Enter, to open the shared review.');
     $('bearer-token').focus();
     return;
   }
@@ -275,23 +325,23 @@ async function openReview(id) {
   setMode('compose');
   setState('queued', 'Opening the shared review.');
   try {
-    const res = await fetch(`/v1/reviews/${encodeURIComponent(id)}?include=diff`, { headers: { Authorization: `Bearer ${token}` } });
+    const res = await fetch(`/v1/reviews/${encodeURIComponent(id)}?include=diff`, { headers: authHeaders() });
     const data = await res.json();
     if (!res.ok) {
       if (res.status === 404) { pendingReview = ''; setHash(''); }
       fail(res.status === 404
         ? 'That review was not found. Reviews are kept for 24 hours, and a restart of the service can clear them sooner.'
-        : `The review could not be opened (${res.status}). ${data.error?.message || ''}${res.status === 401 ? ' Check the access token.' : ''}`);
+        : `The review could not be opened (${res.status}). ${data.error?.message || ''}${res.status === 401 ? ' Check the access token, or sign in again.' : ''}`);
       return;
     }
     pendingReview = '';
-    localStorage.setItem('review_bearer_token', token);
+    if (!signedInAs) localStorage.setItem('review_bearer_token', $('bearer-token').value.trim());
     jobId = data.jobId;
     loadedComments = data.comments || [];
     log(`Opened review ${data.jobId}.`);
     showDiff(data.diff);
     setState(data.status, stateText(data.status));
-    await streamJob(data.jobId, token);
+    await streamJob(data.jobId);
   } catch (err) {
     fail(`The review could not be opened: ${err.message}`);
   }
@@ -363,12 +413,11 @@ async function handleSubmit(e) {
   e.preventDefault();
   if (isSubmitting) return;
 
-  const token = $('bearer-token').value.trim();
   const provider = $('review-form').elements.provider.value;
   const maxFindings = parseInt($('max-findings').value, 10);
   const diff = $('diff-input').value;
 
-  localStorage.setItem('review_bearer_token', token);
+  if (!signedInAs) localStorage.setItem('review_bearer_token', $('bearer-token').value.trim());
 
   setSubmitting(true);
   resetResults();
@@ -378,7 +427,7 @@ async function handleSubmit(e) {
   try {
     const response = await fetch('/v1/reviews', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      headers: { 'Content-Type': 'application/json', ...authHeaders() },
       body: JSON.stringify({ diff, options: { provider, maxFindings } })
     });
     const data = await response.json();
@@ -386,7 +435,7 @@ async function handleSubmit(e) {
     if (!response.ok) {
       const code = data.error?.code || 'unknown';
       const message = data.error?.message || 'The server rejected the request.';
-      const hint = response.status === 401 ? ' Check the access token.' : '';
+      const hint = response.status === 401 ? ' Check the access token, or sign in again.' : '';
       fail(`The review was not accepted (${response.status}, ${code}). ${message}${hint}`);
       return;
     }
@@ -397,15 +446,15 @@ async function handleSubmit(e) {
     setHash(data.jobId);
     showDiff(diff);
     setState(data.status, stateText(data.status));
-    await streamJob(data.jobId, token);
+    await streamJob(data.jobId);
   } catch (err) {
     fail(`The request failed: ${err.message}`);
   }
 }
 
-async function streamJob(id, token) {
+async function streamJob(id) {
   try {
-    const response = await fetch(`/v1/reviews/${id}/stream`, { headers: { Authorization: `Bearer ${token}` } });
+    const response = await fetch(`/v1/reviews/${id}/stream`, { headers: authHeaders() });
     if (!response.ok) {
       const data = await response.json().catch(() => ({}));
       fail(`Could not follow the review (${response.status}). ${data.error?.message || 'The event stream refused the connection.'}`);
@@ -863,7 +912,9 @@ function commentEl(c, withLocation = false) {
   const f = c.finding;
   return h('div', { class: 'comment' },
     h('div', { class: 'comment-head' },
-      h('span', { class: `avatar${c.kind === 'user' ? ' me' : ''}`, 'aria-hidden': 'true' }, c.initials),
+      c.login
+        ? h('img', { class: 'avatar me', alt: '', src: `https://github.com/${encodeURIComponent(c.login)}.png?size=40` })
+        : h('span', { class: `avatar${c.kind === 'user' ? ' me' : ''}`, 'aria-hidden': 'true' }, c.initials),
       h('span', { class: 'author' }, c.author),
       f && h('span', { class: 'sev-chip', dataset: { severity: f.severity } }, cap(f.severity)),
       f && h('span', { class: 'rule' }, `${f.category}, ${f.ruleId}`),
@@ -884,7 +935,7 @@ function commentBody(c, withLocation) {
   return parts.join('\n\n');
 }
 
-const userComment = (c) => ({ kind: 'user', author: c.author, initials: (c.author[0] || '?').toUpperCase(), time: new Date(c.createdAt), body: c.body });
+const userComment = (c) => ({ kind: 'user', author: c.author, login: c.login, initials: (c.author[0] || '?').toUpperCase(), time: new Date(c.createdAt), body: c.body });
 
 function addUserComment(key, saved) {
   comments.set(key, [...(comments.get(key) || []), userComment(saved)]);
@@ -904,7 +955,7 @@ function applyLoadedComments() {
 async function saveComment(key, body) {
   const res = await fetch(`/v1/reviews/${encodeURIComponent(jobId)}/comments`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${$('bearer-token').value.trim()}` },
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify({ key, body, author: $('author-name').value.trim() }),
   });
   const data = await res.json().catch(() => ({}));

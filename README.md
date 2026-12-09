@@ -42,6 +42,22 @@ npm run dev
 
 Open http://localhost:3000, paste a diff (or click "Try a sample") and press "Review diff". You can also paste a link to a public GitHub pull request, such as `github.com/owner/repo/pull/12`, and press "Load diff". Private repositories do not work, and GitHub allows 60 of these loads an hour per network. To get a diff from your own code, run `git diff`.
 
+### Sign in with GitHub (optional)
+
+With this on, people sign in with GitHub instead of typing the access token, and their comments carry their GitHub name and picture. It is off until you set it up, and the token keeps working for the API and the GitHub Action.
+
+1. On GitHub, open Settings, Developer settings, OAuth Apps, New OAuth App. Set the homepage to your site, and the callback URL to `https://your-site/auth/github/callback` (for local use, `http://localhost:3000/auth/github/callback`).
+2. Add these to `.env` or your host's settings:
+
+```env
+GITHUB_CLIENT_ID=from-the-oauth-app
+GITHUB_CLIENT_SECRET=from-the-oauth-app
+SESSION_SECRET=another-long-random-string
+GITHUB_ALLOWED_USERS=your-username,a-friend
+```
+
+Only the usernames in `GITHUB_ALLOWED_USERS` can sign in, so strangers cannot use up the AI model's quota. Sessions last 7 days, are kept in a signed cookie, and survive restarts. The server reads your GitHub username and then discards GitHub's token. Do not reuse `AUTH_BEARER_TOKEN` as the session secret, since changing one would then log out the other.
+
 To run it in Docker instead:
 
 ```bash
@@ -92,7 +108,7 @@ A large diff can take several minutes on a free key, and anyone holding your API
 
 ## API
 
-Every `/v1/*` route needs `Authorization: Bearer <token>`. `/`, `/health` and `/spec` are public.
+Every `/v1/*` route needs `Authorization: Bearer <token>` (or a GitHub sign-in session, from the dashboard). `/`, `/health`, `/spec` and `/auth/*` are public.
 
 | Method | Route | Description |
 | :--- | :--- | :--- |

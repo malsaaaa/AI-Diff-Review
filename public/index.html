@@ -81,12 +81,22 @@
           </div>
 
           <div class="options">
-            <div class="field">
+            <div class="field" id="token-field">
               <label for="bearer-token">Access token</label>
               <div class="inline">
                 <input type="text" id="bearer-token" class="secret" autocomplete="off" spellcheck="false" data-1p-ignore data-lpignore="true" placeholder="The API bearer token" required>
                 <button type="button" class="link-btn" id="toggle-token-visibility" aria-pressed="false">Show</button>
               </div>
+              <p class="hint" id="signin-row" hidden>Or <button type="button" class="link-btn" id="signin-btn">sign in with GitHub</button>.</p>
+            </div>
+
+            <div class="field" id="account-field" hidden>
+              <span class="field-label">Signed in</span>
+              <p class="who">
+                <span id="account-avatar"></span>
+                <strong id="account-name"></strong>
+                <button type="button" class="link-btn" id="signout-btn">Sign out</button>
+              </p>
             </div>
 
             <fieldset class="field">
@@ -108,7 +118,7 @@
               <input type="number" id="max-findings" value="100" min="1" max="1000">
             </div>
 
-            <div class="field">
+            <div class="field" id="name-field">
               <label for="author-name">Your name on comments</label>
               <input type="text" id="author-name" maxlength="40" autocomplete="nickname" placeholder="Guest">
             </div>

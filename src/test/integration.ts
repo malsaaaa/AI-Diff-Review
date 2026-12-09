@@ -1,10 +1,12 @@
 import { fork, ChildProcess } from 'node:child_process';
 import path from 'node:path';
 import fs from 'node:fs';
+import http from 'node:http';
 
 const PORT = 3001;
 const BEARER_TOKEN = 'test-token-123';
 const BASE_URL = `http://localhost:${PORT}`;
+const FAKE_GITHUB_PORT = 3002;
 
 const SAMPLE_DIFF = `diff --git a/src/db.ts b/src/db.ts
 index 1234567..89abcde 100644
@@ -46,6 +48,26 @@ async function main() {
     fs.unlinkSync(storePath);
   }
 
+  // A stand-in for GitHub's OAuth endpoints: code "good" is user octo, code "stranger" is someone not on the allowed list.
+  const fakeGithub = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (d) => (body += d));
+    req.on('end', () => {
+      res.setHeader('Content-Type', 'application/json');
+      if (req.url === '/login/oauth/access_token') {
+        const { code } = JSON.parse(body);
+        res.end(JSON.stringify(code === 'good' || code === 'stranger' ? { access_token: `tok-${code}` } : { error: 'bad_verification_code' }));
+      } else if (req.url === '/user') {
+        const tok = req.headers.authorization?.replace('Bearer ', '');
+        res.end(JSON.stringify({ login: tok === 'tok-good' ? 'Octo' : 'stranger' }));
+      } else {
+        res.statusCode = 404;
+        res.end('{}');
+      }
+    });
+  });
+  await new Promise<void>((resolve) => fakeGithub.listen(FAKE_GITHUB_PORT, resolve));
+
   // Start server in background
   const serverPath = path.join(process.cwd(), 'dist/index.js');
   const server: ChildProcess = fork(serverPath, [], {
@@ -53,6 +75,12 @@ async function main() {
       ...process.env,
       PORT: PORT.toString(),
       AUTH_BEARER_TOKEN: BEARER_TOKEN,
+      GITHUB_CLIENT_ID: 'test-client',
+      GITHUB_CLIENT_SECRET: 'test-secret',
+      SESSION_SECRET: 'test-session-secret',
+      GITHUB_ALLOWED_USERS: 'octo, someone-else',
+      GITHUB_WEB_BASE: `http://localhost:${FAKE_GITHUB_PORT}`,
+      GITHUB_API_BASE: `http://localhost:${FAKE_GITHUB_PORT}`,
     },
     silent: true,
   });
@@ -372,6 +400,57 @@ async function main() {
     if (withDiff.diff !== SAMPLE_DIFF) throw new Error('include=diff should return the submitted diff');
     console.log('✅ Comments and diff correct!');
 
+    // 10c. Sign in with GitHub
+    console.log('\n--- Test 10c: Sign in with GitHub ---');
+    const get = (url: string, cookie = '') => fetch(`${BASE_URL}${url}`, { redirect: 'manual', headers: cookie ? { Cookie: cookie } : {} });
+    const cookieOf = (res: Response, name: string) => res.headers.getSetCookie().map((c) => c.split(';')[0]).find((c) => c.startsWith(`${name}=`)) ?? '';
+
+    const me0 = await (await get('/auth/me')).json();
+    if (me0.enabled !== true || me0.user !== null) throw new Error(`/auth/me before sign-in should be enabled with no user: ${JSON.stringify(me0)}`);
+
+    const start = await get(`/auth/github?review=${jobId}`);
+    const authorizeUrl = new URL(start.headers.get('location') ?? '');
+    const stateCookie = cookieOf(start, 'oauth_state');
+    const state = authorizeUrl.searchParams.get('state');
+    if (start.status !== 302 || authorizeUrl.pathname !== '/login/oauth/authorize' || authorizeUrl.searchParams.get('client_id') !== 'test-client' || !state || stateCookie !== `oauth_state=${state}`) {
+      throw new Error(`GitHub sign-in did not start correctly: ${start.status} ${authorizeUrl}`);
+    }
+    if (!authorizeUrl.searchParams.get('redirect_uri')?.endsWith('/auth/github/callback')) throw new Error('Wrong redirect_uri');
+    const stateCookies = `${stateCookie}; ${cookieOf(start, 'oauth_review')}`;
+
+    const badState = await get(`/auth/github/callback?code=good&state=forged`, stateCookies);
+    if (!badState.headers.get('location')?.startsWith('/?auth_error=expired') || cookieOf(badState, 'session')) throw new Error('A wrong state must be refused');
+    const badCode = await get(`/auth/github/callback?code=nope&state=${state}`, stateCookies);
+    if (!badCode.headers.get('location')?.startsWith('/?auth_error=failed')) throw new Error('A bad code must be refused');
+    const stranger = await get(`/auth/github/callback?code=stranger&state=${state}`, stateCookies);
+    if (!stranger.headers.get('location')?.startsWith('/?auth_error=not_allowed') || cookieOf(stranger, 'session')) throw new Error('A user not on the list must be refused');
+
+    const ok = await get(`/auth/github/callback?code=good&state=${state}`, stateCookies);
+    const session = cookieOf(ok, 'session');
+    if (ok.headers.get('location') !== `/#review=${jobId}` || !session) throw new Error(`Allowed sign-in failed: ${ok.headers.get('location')}`);
+    if (!ok.headers.getSetCookie().some((c) => c.startsWith('session=') && c.includes('HttpOnly') && c.includes('SameSite=Lax'))) throw new Error('The session cookie must be HttpOnly and SameSite=Lax');
+
+    const me1 = await (await get('/auth/me', session)).json();
+    if (me1.user !== 'Octo') throw new Error(`/auth/me after sign-in should name the user: ${JSON.stringify(me1)}`);
+    const tampered = session.replace(/.$/, (c) => (c === 'A' ? 'B' : 'A'));
+    if ((await (await get('/auth/me', tampered)).json()).user !== null) throw new Error('A tampered session must not be accepted');
+
+    // The session works instead of the bearer token, and signs comments with the GitHub username.
+    const bySession = (url: string, init: RequestInit = {}) =>
+      fetch(`${BASE_URL}${url}`, { ...init, headers: { 'Content-Type': 'application/json', Cookie: session, ...(init.headers as object) } });
+    const viaCookie = await bySession(`/v1/reviews/${jobId}`);
+    if (viaCookie.status !== 200) throw new Error(`A session should open a review, got ${viaCookie.status}`);
+    const cookieComment = await (await bySession(`/v1/reviews/${jobId}/comments`, { method: 'POST', body: JSON.stringify({ key: 'src/db.ts:R2', body: 'From a signed-in user', author: 'Someone Else' }) })).json();
+    if (cookieComment.author !== 'Octo' || cookieComment.login !== 'Octo') throw new Error(`A signed-in comment must carry the GitHub username: ${JSON.stringify(cookieComment)}`);
+    const foreign = await bySession(`/v1/reviews/${jobId}/comments`, { method: 'POST', headers: { Origin: 'https://evil.example' }, body: JSON.stringify({ key: 'src/db.ts:R2', body: 'cross-site' }) });
+    if (foreign.status !== 401) throw new Error(`A cookie request from another site must be refused, got ${foreign.status}`);
+    const noAuth = await fetch(`${BASE_URL}/v1/reviews/${jobId}`);
+    if (noAuth.status !== 401) throw new Error('No token and no session must still be 401');
+
+    const out = await fetch(`${BASE_URL}/auth/logout`, { method: 'POST', headers: { Cookie: session } });
+    if (out.status !== 204 || !out.headers.getSetCookie().some((c) => c.startsWith('session=;') && c.includes('Max-Age=0'))) throw new Error('Logout must clear the session cookie');
+    console.log('✅ GitHub sign-in correct!');
+
     // 11. LLM Graceful Degradation check
     console.log('\n--- Test 11: LLM Graceful Degradation ---');
     const llmRes = await fetch(`${BASE_URL}/v1/reviews`, {
@@ -422,6 +501,7 @@ async function main() {
   } finally {
     // Terminate the background server process
     server.kill();
+    fakeGithub.close();
     console.log('🛑 Server stopped.');
   }
 }

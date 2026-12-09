@@ -41,6 +41,8 @@ export interface ReviewComment {
   id: string;
   key: string;
   author: string;
+  /** Set only when the author was signed in with GitHub, so the name is verified. */
+  login?: string;
   body: string;
   createdAt: number;
 }
