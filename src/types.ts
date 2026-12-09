@@ -18,6 +18,8 @@ export interface JobUsage {
   inputBytes: number;
   chunks: number;
   cacheHit: boolean;
+  /** Present only when some LLM chunks failed and the findings are incomplete. */
+  failedChunks?: number;
 }
 
 export interface ReviewOptions {

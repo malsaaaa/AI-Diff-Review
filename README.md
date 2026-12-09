@@ -18,7 +18,7 @@ The demo runs on a free Render instance, so the first request after a quiet peri
 - **Live streaming (SSE).** Status changes and findings arrive as Server-Sent Events. Connecting to a finished job replays the same event sequence.
 - **Idempotency.** Send an `Idempotency-Key` header and a repeated request with the same body returns the same job. The same key with a different body returns `409`.
 - **Caching.** A byte-identical diff and options pair resolves instantly with `usage.cacheHit: true`.
-- **Chunking.** Diffs above 64 KiB are split on file boundaries into chunks of at most 64 KiB.
+- **Chunking.** Diffs above 64 KiB are split on file boundaries into chunks of at most 64 KiB. The `llm` provider uses much smaller chunks (6 KiB by default, set with `LLM_CHUNK_BYTES`) because LLM hosts cap tokens per minute.
 - **Rate limiting.** Submissions are limited to 30 per minute per IP (`429` after that).
 - **Web dashboard** served at `GET /` to paste a diff, choose a provider and watch findings arrive.
 
@@ -67,7 +67,8 @@ LLM_API_KEY=your-llm-api-key
 
 - `AUTH_BEARER_TOKEN` is the secret that clients must send. **Required.** The server refuses to start without it.
 - `LLM_API_KEY` is only needed for the `llm` provider. Without it, `llm` jobs fail with a clear error and the `mock` provider keeps working. A free key from [Groq](https://console.groq.com) works with the defaults.
-- Free LLM tiers cap tokens per minute, so a large diff can be rejected with `413` or `429` (the job then fails with that message). Check your provider's limits page, and send smaller diffs when using a free key.
+- Free LLM tiers cap tokens per minute (Groq's free tier allowed 8,000 for the default model in my tests). The `llm` provider therefore reviews a diff in small chunks one after another, waits out `429` responses using the `Retry-After` header, and makes up to four attempts per chunk. A large diff can take several minutes on a free key. If some chunks still fail, the job finishes with the findings from the rest and `usage.failedChunks` set to how many were skipped; partial results are never cached. If every chunk fails, the job fails. A single file larger than the chunk size is sent whole and may be rejected.
+- `LLM_CHUNK_BYTES` (optional, default `6144`) sets the LLM chunk size. Raise it on a host with higher limits.
 
 ```bash
 npm run dev      # development, restarts on changes
@@ -137,7 +138,7 @@ curl -X POST http://localhost:3000/v1/reviews \
 }
 ```
 
-A job's `status` moves through `queued`, `running`, then `done` or `failed`. The `usage` object reports `inputBytes`, `chunks` and `cacheHit`.
+A job's `status` moves through `queued`, `running`, then `done` or `failed`. The `usage` object reports `inputBytes`, `chunks` and `cacheHit`, plus `failedChunks` when an `llm` review is incomplete.
 
 ### Errors
 
@@ -156,7 +157,7 @@ A job's `status` moves through `queued`, `running`, then `done` or `failed`. The
 | Limit | Value |
 | :--- | :--- |
 | Request body | 1 MiB |
-| Chunk size | 64 KiB |
+| Chunk size | 64 KiB (`mock`), 6 KiB by default (`llm`) |
 | Concurrent jobs | 4 |
 | Submissions | 30 per minute per IP |
 
@@ -182,7 +183,7 @@ jobs:
           provider: mock       # or llm
 ```
 
-Findings appear as annotations on the changed files and as one inline review per commit; re-running on the same commit does not post a second review. The check fails if any finding is at or above `fail-on`. Pull requests from forks get annotations only, because GitHub gives their token no write access. Diffs over 1 MiB are not reviewed, and the action prints a warning saying so.
+Findings appear as annotations on the changed files and as one inline review per commit; re-running on the same commit does not post a second review. The check fails if any finding is at or above `fail-on`. Pull requests from forks get annotations only, because GitHub gives their token no write access. Diffs over 1 MiB are not reviewed, and the action prints a warning saying so. The action waits up to 5 minutes for a review, so with `provider: llm` on a free key a large diff can time out; use `mock` or a higher-limit LLM host for big pull requests. If an `llm` review is partial, the action warns how many chunks were skipped.
 
 ## Generating a diff to review
 
@@ -223,7 +224,7 @@ The integration suite starts from the HTTP layer and covers auth, rate limiting,
 npm test
 ```
 
-This builds the project, runs the unit tests for each rule and the LLM finding validator (`src/test/rules.test.ts`), the LLM provider tests with a stubbed `fetch` so no API key is needed (`src/test/llm.test.ts`), then runs the integration suite against the compiled server (`src/test/integration.ts`). The same command runs in CI on every push and pull request (`.github/workflows/ci.yml`).
+This builds the project, runs the unit tests for each rule and the LLM finding validator (`src/test/rules.test.ts`), the LLM provider tests with a stubbed `fetch` so no API key is needed (`src/test/llm.test.ts`), the LLM chunking and partial-result behavior against a fake LLM server (`src/test/llm-chunking.test.ts`), then runs the integration suite against the compiled server (`src/test/integration.ts`). The same command runs in CI on every push and pull request (`.github/workflows/ci.yml`).
 
 ## Project structure
 

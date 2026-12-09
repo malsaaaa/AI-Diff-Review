@@ -66,6 +66,9 @@ if (job?.status !== 'done') stop('Review did not finish within 5 minutes.');
 
 const findings = job.findings;
 console.log(`Review finished: ${findings.length} finding(s)${job.usage?.cacheHit ? ' (cached)' : ''}.`);
+if (job.usage?.failedChunks) {
+  console.log(`::warning::${job.usage.failedChunks} of ${job.usage.chunks} chunk(s) could not be reviewed (LLM errors or rate limits); results are incomplete.`);
+}
 
 // 4. Annotations work everywhere, including fork PRs where the token is read-only.
 for (const f of findings) {

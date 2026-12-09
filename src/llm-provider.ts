@@ -91,9 +91,11 @@ Each finding must point at an actual added line. Report at most ${maxFindings} f
     // json_object is the one response_format that OpenAI, Groq, Mistral and most compatible hosts all accept.
     response_format: { type: 'json_object' },
     temperature: 0,
+    // Hosts count the reserved output against per-minute token caps, so ask for no more than a chunk's findings need.
+    max_tokens: 4096,
   });
 
-  // 30s per attempt so a hung call cannot hold a queue slot; one retry on timeout, network error, 429 or 5xx.
+  // 30s per attempt so a hung call cannot hold a queue slot.
   const call = () =>
     fetch(url, {
       method: 'POST',
@@ -103,16 +105,30 @@ Each finding must point at an actual added line. Report at most ${maxFindings} f
     });
 
   try {
-    let response = await call().catch(() => null);
-    if (!response || response.status === 429 || response.status >= 500) {
-      // shortcut: waits at most 20s for Retry-After; free tiers with per-minute token caps may still reject the retry.
-      const wait = Number(response?.headers.get('retry-after'));
-      if (wait > 0 && wait <= 20) await new Promise((resolve) => setTimeout(resolve, wait * 1000));
-      response = await call();
+    // Up to 4 attempts on timeout, network error, 429, 5xx, or the empty-reply 400 some hosts return.
+    // Per-minute token caps (free tiers) clear with time, so a 429 waits for its Retry-After (max 60s).
+    const baseMs = Number(process.env.LLM_RETRY_BASE_MS ?? 2000);
+    let response: Response | null = null;
+    let errorText = '';
+    let networkError = '';
+    for (let attempt = 1; attempt <= 4; attempt++) {
+      networkError = '';
+      response = await call().catch((e) => {
+        networkError = e?.message || String(e);
+        return null;
+      });
+      if (response?.ok) break;
+      errorText = response ? await response.text() : '';
+      const retryable = !response || response.status === 429 || response.status >= 500 || errorText.includes('json_validate_failed');
+      if (!retryable || attempt === 4) break;
+      const retryAfter = Number(response?.headers.get('retry-after'));
+      await new Promise((resolve) => setTimeout(resolve, retryAfter > 0 ? Math.min(retryAfter, 60) * 1000 : baseMs * attempt));
     }
 
+    if (!response) {
+      throw new Error(`LLM API request failed: ${networkError}`);
+    }
     if (!response.ok) {
-      const errorText = await response.text();
       throw new Error(`LLM API returned HTTP ${response.status}: ${errorText.slice(0, 500)}`);
     }
 

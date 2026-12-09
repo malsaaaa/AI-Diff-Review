@@ -47,7 +47,8 @@ class JobQueue {
         const pathB = getFilePathFromDiff(b);
         return pathA.localeCompare(pathB);
       });
-      const chunks = chunkFiles(files);
+      // LLM hosts cap tokens per minute, so the LLM path uses much smaller chunks than the 64 KiB default.
+      const chunks = chunkFiles(files, options.provider === 'llm' ? Number(process.env.LLM_CHUNK_BYTES) || 6144 : undefined);
       const totalChunks = chunks.length;
 
       // Update chunks count in usage
@@ -59,6 +60,8 @@ class JobQueue {
       });
 
       const findingsMap = new Map<string, Finding>();
+      let failedChunks = 0;
+      let lastChunkError: unknown;
 
       // 2. Process chunks one by one
       for (let i = 0; i < totalChunks; i++) {
@@ -72,8 +75,14 @@ class JobQueue {
           // Yield so the POST handler can respond and other requests run between chunks.
           await new Promise((resolve) => setImmediate(resolve));
         } else {
-          // LLM Provider
-          chunkFindings = await runLlmRules(chunkText, options.maxFindings);
+          // LLM Provider: one failed chunk must not throw away the findings from the others.
+          try {
+            chunkFindings = await runLlmRules(chunkText, options.maxFindings);
+          } catch (err) {
+            failedChunks++;
+            lastChunkError = err;
+            console.error(`Job ${jobId}: chunk ${i + 1}/${totalChunks} failed:`, err);
+          }
         }
 
         // Add findings and stream them as they are discovered
@@ -87,6 +96,9 @@ class JobQueue {
           }
         }
       }
+
+      // Every chunk failed: that is a failed job, not an empty review.
+      if (failedChunks === totalChunks) throw lastChunkError;
 
       // Deduplicate and sort all gathered findings
       const finalFindings = Array.from(findingsMap.values());
@@ -106,6 +118,8 @@ class JobQueue {
       const finalJob = store.updateJob(jobId, {
         status: 'done',
         findings: truncatedFindings,
+        // Partial review: tell the client, and the store will not cache it.
+        usage: failedChunks ? { ...updatedJob.usage, failedChunks } : updatedJob.usage,
       });
 
       store.addSSEEvent(jobId, 'status', { status: 'done' });

@@ -6,7 +6,7 @@
     "dev": "tsx watch src/index.ts",
     "build": "tsc",
     "start": "node dist/index.js",
-    "test": "npm run build && tsx --test src/test/rules.test.ts src/test/llm.test.ts && tsx src/test/integration.ts"
+    "test": "npm run build && tsx --test src/test/rules.test.ts src/test/llm.test.ts src/test/llm-chunking.test.ts && tsx src/test/integration.ts"
   },
   "keywords": [],
   "author": "",

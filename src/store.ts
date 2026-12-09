@@ -133,6 +133,7 @@ export class DataStore extends EventEmitter {
   private cacheIndex = new Map<string, string>();
 
   private indexJob(job: Job) {
+    if (job.usage.failedChunks) return; // incomplete result: never serve it from the cache
     const hash = getRequestHash(job.diff, job.options);
     if (!this.cacheIndex.has(hash)) this.cacheIndex.set(hash, job.jobId);
   }

@@ -12,7 +12,7 @@ const reply = (content: unknown) =>
   new Response(JSON.stringify({ choices: [{ message: { content: typeof content === 'string' ? content : JSON.stringify(content) } }] }), { status: 200 });
 const ok = (findings: object[]) => reply({ findings });
 
-const ENV = ['LLM_API_KEY', 'LLM_BASE_URL', 'LLM_MODEL'] as const;
+const ENV = ['LLM_API_KEY', 'LLM_BASE_URL', 'LLM_MODEL', 'LLM_RETRY_BASE_MS'] as const;
 const saved: Record<string, string | undefined> = {};
 const realFetch = globalThis.fetch;
 let calls: { url: string; init: RequestInit }[] = [];
@@ -31,6 +31,7 @@ beforeEach(() => {
   process.env.LLM_API_KEY = 'fake-test-key';
   delete process.env.LLM_BASE_URL;
   delete process.env.LLM_MODEL;
+  process.env.LLM_RETRY_BASE_MS = '0'; // no real backoff in tests; Retry-After is tested separately
 });
 afterEach(() => {
   globalThis.fetch = realFetch;
@@ -57,6 +58,7 @@ test('calls the default endpoint with a bearer key, JSON mode and a timeout sign
   assert.ok(!calls[0].url.includes('fake-test-key'));
   assert.equal(body.model, 'openai/gpt-oss-20b');
   assert.deepEqual(body.response_format, { type: 'json_object' });
+  assert.equal(body.max_tokens, 4096);
   assert.ok(calls[0].init.signal instanceof AbortSignal);
 });
 
@@ -136,10 +138,33 @@ test('waits for Retry-After before retrying a 429', async () => {
   assert.ok(Date.now() - t0 >= 900, 'should have waited about a second');
 });
 
-test('gives up after two attempts on a persistent 429', async () => {
+test('keeps retrying through rate limits and server errors, up to four attempts', async () => {
+  stubFetch(
+    async () => new Response('slow down', { status: 429 }),
+    async () => new Response('slow down', { status: 429 }),
+    async () => new Response('boom', { status: 503 }),
+    async () => ok([finding()])
+  );
+  assert.equal((await runLlmRules(DIFF)).length, 1);
+  assert.equal(calls.length, 4);
+});
+
+test('retries the empty-reply 400 (json_validate_failed) that some hosts return', async () => {
+  stubFetch(async () => new Response('{"error":{"code":"json_validate_failed"}}', { status: 400 }), async () => ok([finding()]));
+  assert.equal((await runLlmRules(DIFF)).length, 1);
+  assert.equal(calls.length, 2);
+});
+
+test('gives up after four attempts on a persistent 429', async () => {
   stubFetch(async () => new Response('slow down', { status: 429 }));
   await assert.rejects(runLlmRules(DIFF), /LLM service error: LLM API returned HTTP 429/);
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 4);
+});
+
+test('reports the network error when every attempt fails to connect', async () => {
+  stubFetch(async () => { throw new TypeError('connect ECONNREFUSED'); });
+  await assert.rejects(runLlmRules(DIFF), /LLM service error: LLM API request failed: connect ECONNREFUSED/);
+  assert.equal(calls.length, 4);
 });
 
 test('does not retry a 4xx other than 429', async () => {
