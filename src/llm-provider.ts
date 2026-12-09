@@ -120,8 +120,10 @@ Each finding must point at an actual added line. Report at most ${maxFindings} f
       if (response?.ok) break;
       errorText = response ? await response.text() : '';
       const retryable = !response || response.status === 429 || response.status >= 500 || errorText.includes('json_validate_failed');
-      if (!retryable || attempt === 4) break;
       const retryAfter = Number(response?.headers.get('retry-after'));
+      // A daily quota (or any wait over the 60s cap) will not clear within this job: fail now instead of burning minutes.
+      const wontClear = errorText.includes('tokens per day') || retryAfter > 60;
+      if (!retryable || wontClear || attempt === 4) break;
       await new Promise((resolve) => setTimeout(resolve, retryAfter > 0 ? Math.min(retryAfter, 60) * 1000 : baseMs * attempt));
     }
 

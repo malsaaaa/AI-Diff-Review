@@ -29,6 +29,11 @@ before(async () => {
       llmCalls++;
       const user: string = JSON.parse(raw).messages[1].content;
       const file = user.match(/\+\+\+ b\/(\S+)/)?.[1] ?? 'unknown';
+      if (file.startsWith('daily')) {
+        res.statusCode = 429;
+        res.end('{"error":{"message":"Rate limit reached on tokens per day (TPD): Limit 200000, Used 199999"}}');
+        return;
+      }
       // flaky*.ts fails its first four requests (one whole retry round), then recovers
       if (file.startsWith('bad') || (file.startsWith('flaky') && flakyHits++ < 4)) {
         res.statusCode = 500;
@@ -116,6 +121,16 @@ test('the job fails when every chunk fails', async () => {
   const job = await review(fileDiff('bad1.ts'));
   assert.equal(job.status, 'failed');
   assert.match(job.error.message, /HTTP 500/);
+});
+
+test('a daily token limit fails the job quickly with one request per chunk', async () => {
+  const before = llmCalls;
+  const t0 = Date.now();
+  const job = await review(fileDiff('daily1.ts') + fileDiff('daily2.ts') + fileDiff('daily3.ts'));
+  assert.equal(job.status, 'failed');
+  assert.match(job.error.message, /tokens per day/);
+  assert.equal(llmCalls - before, 3, 'one attempt per chunk, no retries and no second pass');
+  assert.ok(Date.now() - t0 < 5000);
 });
 
 test('a complete review is cached and the repeat makes no LLM calls', async () => {

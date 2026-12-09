@@ -155,6 +155,18 @@ test('retries the empty-reply 400 (json_validate_failed) that some hosts return'
   assert.equal(calls.length, 2);
 });
 
+test('fails at once on a daily token limit instead of retrying', async () => {
+  stubFetch(async () => new Response('{"error":{"message":"Rate limit reached ... on tokens per day (TPD): Limit 200000, Used 199481"}}', { status: 429 }));
+  await assert.rejects(runLlmRules(DIFF), /LLM service error: LLM API returned HTTP 429.*tokens per day/);
+  assert.equal(calls.length, 1);
+});
+
+test('fails at once when Retry-After is longer than the 60s cap', async () => {
+  stubFetch(async () => new Response('slow down', { status: 429, headers: { 'retry-after': '3600' } }));
+  await assert.rejects(runLlmRules(DIFF), /HTTP 429/);
+  assert.equal(calls.length, 1);
+});
+
 test('gives up after four attempts on a persistent 429', async () => {
   stubFetch(async () => new Response('slow down', { status: 429 }));
   await assert.rejects(runLlmRules(DIFF), /LLM service error: LLM API returned HTTP 429/);
