@@ -6,13 +6,14 @@ A web service that reads a git diff and tells you what looks wrong in it: securi
 
 **Live demo:** https://ai-diff-review-c8pe.onrender.com
 
-It runs on a free Render instance, so the first visit after a quiet spell can take about a minute to wake up. The API needs an access token; ask the repo owner for one. The dashboard can also sign you in with GitHub if the owner has added your username.
+It runs on a free Render instance, so the first visit after a quiet spell can take about a minute to wake up. On the dashboard, sign in with GitHub to use it: the live demo lets any GitHub account in. The Rules reviewer is open to everyone, and the AI model gives each person a small daily allowance. The API and the GitHub Action take a personal API key, which you create on the dashboard once you are signed in.
 
 ## What it does
 
 - **Two reviewers.** *Rules* is a set of fixed checks: fast, free and predictable. *AI model* sends the diff to a language model for a broader read.
-- **Live results.** Findings stream in as they are found. The dashboard is a diff viewer with a file tree, split and unified views, light and dark themes, and each finding as a comment under its line. You can add your own comments and replies. They are saved with the review, and "Copy link" gives a link that reopens it with all comments (the person opening it needs the access token, or a GitHub sign-in the owner has allowed).
-- **From GitHub.** Paste a public pull request link to load its diff, and optionally sign in with GitHub instead of using the token (see "Sign in with GitHub" below).
+- **Live results.** Findings stream in as they are found. The dashboard is a diff viewer with a file tree, split and unified views, light and dark themes, and each finding as a comment under its line. You can add your own comments and replies. They are saved with the review, and "Copy link" gives a link that reopens it with all comments (the person opening it needs to be signed in, or to hold a token or API key). You choose how long a review is kept, from 1 hour to 30 days.
+- **From GitHub.** Paste a public pull request link to load its diff, and sign in with GitHub instead of typing a token (see "Sign in with GitHub" below).
+- **For other people.** It can run as a public service: anyone with a GitHub account signs in, the AI model has a daily allowance so one person cannot use up the shared quota, and each person can make personal API keys for the GitHub Action (see "Run it as a public service" below).
 - **Jobs run in the background.** You submit a diff, get a job id straight away, then fetch or stream the result.
 - **Safe to retry.** The same diff is not reviewed twice, and an `Idempotency-Key` header makes repeated requests return the same job.
 - **Other outputs.** SARIF for GitHub code scanning, and a GitHub Action that comments on pull requests.
@@ -90,7 +91,7 @@ UPSTASH_REDIS_REST_URL=https://your-database.upstash.io
 UPSTASH_REDIS_REST_TOKEN=the-rest-token
 ```
 
-With both set, reviews, comments and idempotency keys are stored in Redis, and `data-store.json` is not used. Each review is still deleted when its own lifetime ends. If Redis cannot be reached at startup, the service still starts (empty) and logs the error, and it retries saving every few seconds. Upstash's free plan has monthly request and storage caps, so check its current limits.
+With both set, reviews, comments, API keys and idempotency keys are stored in Redis, and `data-store.json` is not used. The live demo runs this way, so its reviews survive deploys and restarts. Each review is still deleted when its own lifetime ends. If Redis cannot be reached at startup, the service still starts (empty) and logs the error, and it retries saving every few seconds. Upstash's free plan has monthly request and storage caps, so check its current limits.
 
 To run it in Docker instead:
 
@@ -142,7 +143,7 @@ A large diff can take several minutes on a free key, and anyone holding your API
 
 ## API
 
-Every `/v1/*` route needs `Authorization: Bearer <token>` (or a GitHub sign-in session, from the dashboard). `/`, `/health`, `/spec` and `/auth/*` are public.
+Every `/v1/*` route needs `Authorization: Bearer <token>`, where the token is the admin token or a personal API key (or a GitHub sign-in session, from the dashboard). `/`, `/health`, `/spec` and `/auth/*` are public. `/account/*` needs a sign-in session.
 
 | Method | Route | Description |
 | :--- | :--- | :--- |
@@ -151,7 +152,9 @@ Every `/v1/*` route needs `Authorization: Bearer <token>` (or a GitHub sign-in s
 | `POST` | `/v1/reviews/:jobId/comments` | Save a comment: `{ "key": "src/db.ts:R4", "body": "...", "author": "Sam" }`. `key` is the file path plus `R<new line>` or `L<old line>`. Returns `201`. |
 | `GET` | `/v1/reviews/:jobId/stream` | Live events: `status`, `finding`, `done`. A finished job replays them. |
 | `GET` | `/health` | Status, version and uptime. |
-| `GET` | `/spec` | Limits and providers. |
+| `GET` | `/spec` | Limits, providers and the review lifetimes on offer. |
+| `GET` | `/auth/me` | Whether sign-in is on and open, who is signed in, and how many AI-model reviews they have left today. |
+| `GET` `POST` `DELETE` | `/account/keys` | List, create and revoke your API keys. The new key is only returned once, by `POST`. Needs a sign-in session: a key cannot make keys. |
 
 ```bash
 curl -X POST http://localhost:3000/v1/reviews \
@@ -189,11 +192,11 @@ A finding looks like this:
 
 A job's `status` goes `queued`, `running`, then `done` or `failed`. `usage` reports `inputBytes`, `chunks` and `cacheHit`.
 
-**Errors:** `400` bad JSON, `401` missing or wrong token, `404` unknown job, `409` same `Idempotency-Key` with a different body, `413` body over 1 MiB, `422` not a valid diff or comment, `429` more than 30 submissions a minute.
+**Errors:** `400` bad JSON, `401` missing or wrong token, `404` unknown job, `409` same `Idempotency-Key` with a different body (or a sixth API key), `413` body over 1 MiB, `422` not a valid diff or comment, `429` more than 30 submissions a minute or the AI-model daily allowance used up (`ai_quota`, with a `Retry-After` header).
 
 Whoever makes a review chooses how long it is kept: the "Keep this review for" menu on the dashboard, or `options.ttlHours` in the API. The menu offers 1 hour, 1 day, 7 days and 30 days, up to the server maximum. `REVIEW_TTL_HOURS` is what is used when nobody chooses (24 hours if unset), and `REVIEW_MAX_TTL_HOURS` is the longest anyone may choose (720, which is 30 days, if unset). "Copy link" shows the date the review will be deleted. Each review holds up to 200 comments; at most the 500 newest reviews are kept whatever their lifetime, and each stores its whole diff. Hosts that wipe the disk on restart (Render's free plan does) clear them sooner, whatever the setting, unless you keep them in Redis (next section).
 
-**Limits:** 1 MiB per request, 4 jobs running at once, 30 submissions per minute per IP.
+**Limits:** 1 MiB per request, 4 jobs running at once, 30 submissions per minute per signed-in person or API key (per IP for the admin token), and 3 AI-model reviews a day per person unless they are trusted (see "Run it as a public service").
 
 ## GitHub Action
 
@@ -225,6 +228,7 @@ Findings show up as annotations and as one inline review per commit. The check f
 - **A queue** runs up to 4 jobs at a time, splits large diffs, and sends the live events (`src/queue.ts`).
 - **A store** keeps jobs and results in memory and saves them to `data-store.json`, or to Upstash Redis when it is set up (`src/store.ts`, `src/redis-persistence.ts`).
 - **Two reviewers:** `src/rules-engine.ts` and `src/llm-provider.ts`.
+- **Who may do what:** `src/github-auth.ts` signs people in, `src/access.ts` decides who is trusted and counts the AI-model allowance, and `src/accounts.ts` with `src/api-keys.ts` handle personal API keys.
 - **A diff parser** works out file paths and line numbers so each finding points at the right line (`src/diff-parser.ts`).
 
 A JSON file is the default on purpose: it needs nothing installed and is enough for one instance. The catch is that jobs are lost when the container or host is replaced, as happens on every deploy on Render's free tier. Redis fixes that (see "Keep reviews across restarts"). It talks to Upstash over plain HTTPS, so there is no database driver to build.
@@ -235,7 +239,7 @@ A JSON file is the default on purpose: it needs nothing installed and is enough 
 npm test
 ```
 
-This builds the project, runs the unit tests (the rules, the AI model reviewer against stubbed responses, and chunking against a fake AI server), then runs the integration suite against the compiled server. No API key is needed. The same command runs in CI on every push.
+This builds the project, runs the unit tests (the rules, the AI model reviewer against stubbed responses, chunking against a fake AI server, review lifetimes, the Redis layer, and the sign-in allowlist, AI allowance and API key rules), then runs the integration suite against the compiled server. The integration suite uses a fake GitHub and a fake Upstash, so it checks sign-in, the daily allowance, API keys and a restart without any account or API key. The same command runs in CI on every push.
 
 ## License
 
