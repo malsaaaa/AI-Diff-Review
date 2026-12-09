@@ -187,9 +187,37 @@ function parsePullRequest(text) {
 
 // The browser asks GitHub directly (api.github.com allows this), so no token or server is involved.
 // shortcut: public repos only and GitHub's 60 requests an hour per IP; a private repo needs sign-in, which does not exist yet.
-async function loadPullRequest() {
+let coolTimer = null;
+
+const say = (text, state = 'queued') => {
   const status = $('pr-status');
-  const say = (text, state = 'queued') => { status.hidden = !text; status.textContent = text; status.dataset.state = state; };
+  status.hidden = !text;
+  status.textContent = text;
+  status.dataset.state = state;
+};
+
+// Counts down to the moment GitHub lets this network load again, and keeps the button off until then.
+function coolDown(until) {
+  const at = new Date(until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const tick = () => {
+    const left = Math.ceil((until - Date.now()) / 1000);
+    if (left <= 0) {
+      clearInterval(coolTimer);
+      coolTimer = null;
+      $('load-pr-btn').disabled = false;
+      return say('The GitHub limit has reset. You can load a pull request again.', 'done');
+    }
+    const m = Math.floor(left / 60);
+    say(`GitHub is limiting requests from your network (60 an hour). Try again in ${m}:${String(left % 60).padStart(2, '0')}, at ${at}.`, 'failed');
+  };
+  clearInterval(coolTimer);
+  coolTimer = setInterval(tick, 1000);
+  $('load-pr-btn').disabled = true;
+  tick();
+}
+
+async function loadPullRequest() {
+  if (coolTimer) return;
   const pr = parsePullRequest($('pr-link').value);
   if (!pr) return say('Paste a pull request link such as github.com/owner/repo/pull/12.', 'failed');
 
@@ -200,7 +228,13 @@ async function loadPullRequest() {
       headers: { Accept: 'application/vnd.github.v3.diff' },
     });
     if (res.status === 404) return say('GitHub could not find that pull request. Only public repositories work.', 'failed');
-    if (res.status === 403 || res.status === 429) return say('GitHub is limiting requests from your network (60 an hour). Try again later.', 'failed');
+    if (res.status === 429 || (res.status === 403 && res.headers.get('x-ratelimit-remaining') === '0')) {
+      const reset = Number(res.headers.get('x-ratelimit-reset')) * 1000;
+      const retry = Number(res.headers.get('retry-after')) * 1000;
+      const until = reset > Date.now() ? reset : retry > 0 ? Date.now() + retry : 0;
+      return until ? coolDown(until) : say('GitHub is limiting requests from your network (60 an hour). Try again later.', 'failed');
+    }
+    if (res.status === 403) return say('GitHub refused the request (403).', 'failed');
     if (!res.ok) return say(`GitHub answered ${res.status}. The diff may be too large to load this way.`, 'failed');
     const diff = await res.text();
     if (new Blob([diff]).size > 1048576) return say('That diff is over the 1 MiB limit, so it cannot be reviewed.', 'failed');
@@ -209,7 +243,7 @@ async function loadPullRequest() {
   } catch (err) {
     say(`Could not reach GitHub: ${err.message}`, 'failed');
   } finally {
-    $('load-pr-btn').disabled = false;
+    $('load-pr-btn').disabled = !!coolTimer;
   }
 }
 
