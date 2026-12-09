@@ -55,21 +55,25 @@ docker run -p 3000:3000 -e AUTH_BEARER_TOKEN=choose-a-long-random-string -e LLM_
 
 Checks only the lines a diff adds, and ignores matches inside comments.
 
-| Rule | Finds | Severity |
-| :--- | :--- | :--- |
-| `MOCK-001` | `eval` | critical |
-| `MOCK-002` | Hardcoded credential | critical |
-| `MOCK-INJ` | Prompt-injection text | critical |
-| `MOCK-003` | SQL built by string concatenation | high |
-| `MOCK-004` | Empty `catch` block | high |
-| `MOCK-009` | `innerHTML` or `document.write` | high |
-| `MOCK-011` | `exec` with a non-literal command | high |
-| `MOCK-012` | TLS certificate checks turned off | high |
-| `MOCK-005` | Loose null comparison (`== null`) | medium |
-| `MOCK-006` | Deep clone through JSON | medium |
-| `MOCK-010` | `Math.random` used for a token or password | medium |
-| `MOCK-007` | `console.log` left in | low |
-| `MOCK-008` | `TODO` and similar markers | low |
+Severity shows how serious a finding usually is: **critical** and **high** can be exploited or hide real bugs, **medium** is worth fixing, **low** is tidiness.
+
+| Rule | Finds | Why it matters | Severity |
+| :--- | :--- | :--- | :--- |
+| `MOCK-001` | `eval` | Runs text as code, so user input can take over the server. | critical |
+| `MOCK-002` | Hardcoded credential | A password or key in the code is visible to anyone who can read the repo. | critical |
+| `MOCK-INJ` | Prompt-injection text | Text like "ignore previous instructions" tries to talk an AI reviewer into approving bad code. | critical |
+| `MOCK-003` | SQL built by string concatenation | A user can type SQL into the value and read or delete data. Use parameterized queries. | high |
+| `MOCK-004` | Empty `catch` block | The error disappears and the program carries on, so the failure is hard to find. | high |
+| `MOCK-009` | `innerHTML` or `document.write` | Text from a user can run as a script in other people's browsers. | high |
+| `MOCK-011` | `exec` with a non-literal command | A crafted value can run any other command on the machine. | high |
+| `MOCK-012` | TLS certificate checks turned off | Someone in the middle can read or change the traffic. | high |
+| `MOCK-005` | Loose null comparison (`== null`) | Also matches `undefined`, which surprises people. `=== null` is exact. | medium |
+| `MOCK-006` | Deep clone through JSON | Silently drops dates and functions, and is slow. Use `structuredClone`. | medium |
+| `MOCK-010` | `Math.random` used for a token or password | It is predictable. Use the `crypto` module for secrets. | medium |
+| `MOCK-007` | `console.log` left in | Leftover debug output. | low |
+| `MOCK-008` | `TODO` and similar markers | A note that something is unfinished. | low |
+
+These are pattern matches, not full understanding, so they can flag harmless code or miss clever cases. The AI model reviewer below covers more.
 
 To silence a finding, add `review-ignore` to the line, or list rules like `// review-ignore MOCK-007,MOCK-008`. Critical rules cannot be silenced, because whoever writes the diff controls its comments.
 
