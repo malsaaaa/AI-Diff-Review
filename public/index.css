@@ -255,8 +255,8 @@ select { max-width: 12rem; cursor: pointer; }
 .compose-grid { display: grid; grid-template-columns: minmax(0, 1fr) 20rem; gap: 2rem; align-items: start; }
 
 .paste { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); min-height: 32rem; }
-.paste-head { display: flex; justify-content: space-between; align-items: baseline; padding: 0.5rem 0.75rem; border-bottom: 1px solid var(--border); font-weight: 500; }
-.paste-actions { display: flex; gap: 0.75rem; font-weight: 400; }
+.paste-head { display: flex; align-items: center; gap: 0.75rem; padding: 0.5rem 0.75rem; border-bottom: 1px solid var(--border); font-weight: 500; }
+.paste-actions { display: flex; gap: 0.75rem; margin-left: auto; font-weight: 400; }
 .pr-row { display: flex; align-items: center; gap: 0.5rem; padding: 0.5rem 0.75rem; border-bottom: 1px solid var(--border); }
 .pr-row label { color: var(--muted); white-space: nowrap; }
 .pr-row input { flex: 1; min-width: 0; }

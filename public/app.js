@@ -185,6 +185,11 @@ async function init() {
     setMode('compose');
     $('diff-input').focus();
   });
+  // The review is still on the page (hidden) until a new one is started, so going back needs no request.
+  $('back-btn').addEventListener('click', () => {
+    setHash(jobId);
+    setMode('review');
+  });
   $('share-btn').addEventListener('click', async () => {
     const btn = $('share-btn');
     let label = 'Link copied';
@@ -382,6 +387,7 @@ function setMode(mode) {
   $('ws-toggle').hidden = !review;
   $('meta-badge').hidden = !review;
   $('share-btn').hidden = !review || !jobId;
+  $('back-btn').hidden = review || !jobId;
   $('crumb-label').textContent = review ? 'Review' : 'New review';
   $('crumb-id').hidden = !review || !jobId;
   window.scrollTo(0, 0);
@@ -1101,6 +1107,7 @@ function resetResults() {
   counts = {};
   findingTotal = 0;
   jobId = '';
+  $('back-btn').hidden = true; // the review it went back to is being replaced
   loadedComments = [];
   files = [];
   lineKeys = new Set();
